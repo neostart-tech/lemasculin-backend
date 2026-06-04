@@ -23,7 +23,10 @@ class ServiceController extends Controller
         $request->validate([
             'name' => 'required|string|max:255',
             'price' => 'required|numeric|min:0',
-            'duration_minutes' => 'required|integer|min:1'
+            'duration_minutes' => 'required|integer|min:1',
+            'description' => 'nullable|string',
+            'category_name' => 'nullable|string|max:255',
+            'category_subtitle' => 'nullable|string|max:255'
         ]);
 
         $service = Service::create($request->all());
@@ -35,6 +38,15 @@ class ServiceController extends Controller
      */
     public function update(Request $request, Service $service)
     {
+        $request->validate([
+            'name' => 'required|string|max:255',
+            'price' => 'required|numeric|min:0',
+            'duration_minutes' => 'required|integer|min:1',
+            'description' => 'nullable|string',
+            'category_name' => 'nullable|string|max:255',
+            'category_subtitle' => 'nullable|string|max:255'
+        ]);
+        
         $service->update($request->all());
         return response()->json($service);
     }

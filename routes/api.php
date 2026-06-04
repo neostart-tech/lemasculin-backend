@@ -11,15 +11,24 @@ use Illuminate\Support\Facades\Route;
 
 // Public routes
 Route::post('/auth/login', 'App\Http\Controllers\Auth\AuthController@login');
+Route::post('/auth/forgot-password', 'App\Http\Controllers\Auth\AuthController@forgotPassword');
+Route::post('/auth/reset-password', 'App\Http\Controllers\Auth\AuthController@resetPassword');
 
 // Semoa Callback (Public)
 Route::post('/paiements/callback', 'App\Http\Controllers\Paiements\PaiementController@callback');
+
+// Web Reservations (Public)
+Route::post('/public/reservations', 'App\Http\Controllers\PublicReservationController@store');
+Route::get('/public/slots', 'App\Http\Controllers\PublicReservationController@getSlots');
 
 // Protected routes
 Route::middleware('auth:sanctum')->group(function () {
     // Auth
     Route::get('/auth/me', 'App\Http\Controllers\Auth\AuthController@me');
     Route::post('/auth/logout', 'App\Http\Controllers\Auth\AuthController@logout');
+    
+    // Espace Client
+    Route::get('/client/reservations', 'App\Http\Controllers\ClientDashboardController@reservations');
 
     // Admin/Manager only
     Route::middleware('checkrole:admin,manager')->group(function () {
@@ -30,21 +39,25 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/permissions', 'App\Http\Controllers\PermissionController@store');
         Route::get('/daily-accounts', 'App\Http\Controllers\DailyAccountController@index');
         Route::post('/daily-accounts/close/{dailyAccount}', 'App\Http\Controllers\DailyAccountController@close');
+        
+        Route::apiResource('users', 'App\Http\Controllers\UserController');
     });
 
     // Everyone
     Route::apiResource('clients', 'App\Http\Controllers\ClientController');
     Route::apiResource('client-categories', 'App\Http\Controllers\ClientCategoryController');
+    Route::apiResource('product-categories', 'App\Http\Controllers\ProductCategoryController');
+    Route::apiResource('service-categories', 'App\Http\Controllers\ServiceCategoryController');
     Route::apiResource('services', 'App\Http\Controllers\ServiceController');
     
     // Semoa Gateways
     Route::get('/gateways', 'App\Http\Controllers\gateways\GatewayController@index');
 
     // Reservations
-    Route::get('/reservations', 'App\Http\Controllers\reservations\ReservationController@index');
-    Route::post('/reservations', 'App\Http\Controllers\reservations\ReservationController@store');
-    Route::get('/reservations/{reservation}', 'App\Http\Controllers\reservations\ReservationController@show');
-    Route::post('/reservations/{reservation}/traiter', 'App\Http\Controllers\reservations\ReservationController@traiter');
+    Route::get('/reservations', 'App\Http\Controllers\ReservationController@index');
+    Route::post('/reservations', 'App\Http\Controllers\ReservationController@store');
+    Route::get('/reservations/{reservation}', 'App\Http\Controllers\ReservationController@show');
+    Route::post('/reservations/{reservation}/traiter', 'App\Http\Controllers\ReservationController@updateStatus');
     
     // Commandes (Articles)
     Route::get('/commandes', 'App\Http\Controllers\commandes\CommandeController@index');
@@ -74,5 +87,9 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::get('/site/settings/{group?}', 'App\Http\Controllers\SiteController@settings');
     Route::post('/site/settings', 'App\Http\Controllers\SiteController@updateSetting');
-    Route::get('/site/pages', 'App\Http\Controllers\SiteController@pages');
+    
+    // Pages Statiques (CMS)
+    Route::apiResource('site-pages', 'App\Http\Controllers\SitePageController');
+    Route::apiResource('testimonials', 'App\Http\Controllers\TestimonialController');
+    Route::apiResource('posts', 'App\Http\Controllers\PostController');
 });

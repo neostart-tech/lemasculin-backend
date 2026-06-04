@@ -10,7 +10,7 @@ class Client extends Model
     use HasFactory;
 
     protected $fillable = [
-        'first_name', 'last_name', 'email', 'phone', 'birthday', 
+        'user_id', 'first_name', 'last_name', 'email', 'phone', 'birthday', 
         'gender', 'loyalty_points', 'client_category_id', 'preferences'
     ];
 
@@ -22,6 +22,11 @@ class Client extends Model
     public function category()
     {
         return $this->belongsTo(ClientCategory::class, 'client_category_id');
+    }
+
+    public function user()
+    {
+        return $this->belongsTo(User::class);
     }
 
     public function reservations()

@@ -11,7 +11,8 @@ class StockItem extends Model
 
     protected $fillable = [
         'name', 'description', 'sku', 'current_stock', 
-        'min_stock', 'unit', 'unit_price', 'is_active'
+        'min_stock', 'unit', 'unit_price', 'is_active',
+        'category', 'brand', 'status', 'image'
     ];
 
     protected $casts = [

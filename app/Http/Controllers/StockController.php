@@ -31,8 +31,30 @@ class StockController extends Controller
      */
     public function store(StoreStockRequest $request)
     {
-        $item = StockItem::create($request->validated());
+        $data = $request->validated();
+        if ($request->hasFile('image')) {
+            $path = $request->file('image')->store('products', 'public');
+            $data['image'] = url('storage/' . $path);
+        }
+        $item = StockItem::create($data);
         return response()->json($item, 201);
+    }
+
+    public function update(StoreStockRequest $request, StockItem $stock)
+    {
+        $data = $request->validated();
+        if ($request->hasFile('image')) {
+            $path = $request->file('image')->store('products', 'public');
+            $data['image'] = url('storage/' . $path);
+        }
+        $stock->update($data);
+        return response()->json($stock, 200);
+    }
+
+    public function destroy(StockItem $stock)
+    {
+        $stock->delete();
+        return response()->json(null, 204);
     }
 
     /**

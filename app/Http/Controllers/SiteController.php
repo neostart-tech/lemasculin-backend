@@ -31,14 +31,19 @@ class SiteController extends Controller
     {
         $request->validate([
             'key' => 'required|string',
-            'value' => 'required',
-            'type' => 'sometimes|string',
-            'group' => 'sometimes|string'
         ]);
+
+        $value = $request->value ?? '';
+
+        if ($request->hasFile('value')) {
+            $path = $request->file('value')->store('settings', 'public');
+            // Sauvegarder le chemin relatif pour que le frontend le gère via config.ts
+            $value = 'storage/' . $path;
+        }
 
         $setting = SiteSetting::updateOrCreate(
             ['key' => $request->key],
-            ['value' => $request->value, 'type' => $request->type ?? 'string', 'group' => $request->group ?? 'general']
+            ['value' => $value, 'type' => $request->type ?? 'string', 'group' => $request->group ?? 'general']
         );
 
         return response()->json($setting);

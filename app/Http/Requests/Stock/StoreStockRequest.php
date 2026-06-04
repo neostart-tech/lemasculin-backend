@@ -22,12 +22,16 @@ class StoreStockRequest extends FormRequest
         return [
             'name' => 'required|string|max:255',
             'description' => 'nullable|string',
-            'sku' => 'nullable|string|unique:stock_items,sku',
+            'sku' => 'nullable|string',
             'current_stock' => 'required|integer|min:0',
             'min_stock' => 'sometimes|integer|min:0',
             'unit' => 'sometimes|string|max:50',
             'unit_price' => 'nullable|numeric|min:0',
-            'is_active' => 'sometimes|boolean'
+            'is_active' => 'sometimes|boolean',
+            'category' => 'nullable|string|max:255',
+            'brand' => 'nullable|string|max:255',
+            'status' => 'nullable|in:actif,brouillon,rupture',
+            'image' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:5120'
         ];
     }
 }

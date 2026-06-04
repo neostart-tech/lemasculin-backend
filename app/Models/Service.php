@@ -9,7 +9,7 @@ class Service extends Model
 {
     use HasFactory;
 
-    protected $fillable = ['name', 'description', 'price', 'duration_minutes', 'is_active'];
+    protected $fillable = ['name', 'description', 'price', 'duration_minutes', 'is_active', 'category_name', 'category_subtitle'];
 
     protected $casts = [
         'is_active' => 'boolean',

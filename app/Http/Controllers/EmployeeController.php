@@ -41,4 +41,13 @@ class EmployeeController extends Controller
         $employee->update($request->all());
         return response()->json($employee);
     }
+
+    /**
+     * Remove the specified employee.
+     */
+    public function destroy(Employee $employee)
+    {
+        $employee->delete();
+        return response()->json(null, 204);
+    }
 }
