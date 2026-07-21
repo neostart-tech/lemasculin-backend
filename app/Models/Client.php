@@ -10,14 +10,23 @@ class Client extends Model
     use HasFactory;
 
     protected $fillable = [
-        'user_id', 'first_name', 'last_name', 'email', 'phone', 'birthday', 
+        'salon_id', 'user_id', 'first_name', 'last_name', 'email', 'phone', 'birthday',
         'gender', 'loyalty_points', 'client_category_id', 'preferences'
+    ];
+
+    protected $hidden = [
+        'salon_id',
     ];
 
     protected $casts = [
         'birthday' => 'date',
         'preferences' => 'array',
     ];
+
+    public function salon()
+    {
+        return $this->belongsTo(Salon::class);
+    }
 
     public function category()
     {

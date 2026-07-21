@@ -28,6 +28,16 @@ class Salon extends Model
         'settings' => 'array',
     ];
 
+    public function users()
+    {
+        return $this->hasMany(User::class);
+    }
+
+    public function clients()
+    {
+        return $this->hasMany(Client::class);
+    }
+
     public function employees()
     {
         return $this->hasMany(Employee::class);

@@ -11,7 +11,14 @@ class ClientDashboardController extends Controller
         $user = $request->user();
         
         // Trouver le client relié (si user_id a été migré)
-        $client = \App\Models\Client::where('user_id', $user->id)->orWhere('phone', $user->name)->orWhere('email', $user->email)->first();
+        $client = \App\Models\Client::query()
+            ->where('salon_id', $user->salon_id)
+            ->where(function ($query) use ($user) {
+                $query->where('user_id', $user->id)
+                    ->orWhere('phone', $user->name)
+                    ->orWhere('email', $user->email);
+            })
+            ->first();
         
         if (!$client) {
             return response()->json([]);

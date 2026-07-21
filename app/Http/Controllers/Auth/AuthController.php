@@ -5,11 +5,15 @@ namespace App\Http\Controllers\Auth;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use App\Models\User;
+use App\Services\CurrentSalon;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
+    public function __construct(private readonly CurrentSalon $currentSalon)
+    {
+    }
     /**
      * Authenticate a user and return a token.
      */
@@ -21,20 +25,22 @@ class AuthController extends Controller
             'device_name' => 'required'
         ]);
 
+        $salon = $this->currentSalon->get();
         $login = $request->email;
         $user = null;
 
         if (filter_var($login, FILTER_VALIDATE_EMAIL)) {
-            $user = User::where('email', $login)->first();
+            $user = User::where('salon_id', $salon->id)->where('email', $login)->first();
         } else {
             // C'est potentiellement un téléphone, cherchons le client
-            $client = \App\Models\Client::where('phone', $login)->first();
+            $client = \App\Models\Client::where('salon_id', $salon->id)->where('phone', $login)->first();
             
             if ($client && $client->user_id) {
                 $user = User::find($client->user_id);
             } else if ($client && !$client->user_id) {
                 // Création à la volée de l'utilisateur
                 $user = User::create([
+                    'salon_id' => $salon->id,
                     'name' => $client->first_name . ' ' . $client->last_name,
                     'email' => $client->email ?? ($login . '@lemasculin.tg'),
                     'password' => Hash::make($login),
@@ -43,7 +49,7 @@ class AuthController extends Controller
                 $client->user_id = $user->id;
                 $client->save();
             } else {
-                $user = User::where('email', $login)->first(); // fallback if they used username/email incorrectly
+                $user = User::where('salon_id', $salon->id)->where('email', $login)->first();
             }
         }
 
@@ -82,7 +88,8 @@ class AuthController extends Controller
     public function forgotPassword(Request $request)
     {
         $request->validate(['email' => 'required|email']);
-        $user = User::where('email', $request->email)->first();
+        $salon = $this->currentSalon->get();
+        $user = User::where('salon_id', $salon->id)->where('email', $request->email)->first();
         
         if (!$user) {
             return response()->json(['message' => 'Lien envoyé si le compte existe.']);

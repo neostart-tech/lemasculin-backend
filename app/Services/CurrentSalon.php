@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Salon;
+use Illuminate\Http\Request;
 use LogicException;
 
 class CurrentSalon
@@ -31,5 +32,16 @@ class CurrentSalon
     public function id(): ?int
     {
         return $this->salon?->getKey();
+    }
+
+    public function forRequest(Request $request): Salon
+    {
+        $userSalonId = $request->user()?->salon_id;
+
+        if ($userSalonId) {
+            return Salon::query()->findOrFail($userSalonId);
+        }
+
+        return $this->get();
     }
 }

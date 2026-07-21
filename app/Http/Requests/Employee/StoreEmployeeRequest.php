@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Employee;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class StoreEmployeeRequest extends FormRequest
 {
@@ -22,10 +23,17 @@ class StoreEmployeeRequest extends FormRequest
         return [
             'first_name' => 'required|string|max:255',
             'last_name' => 'nullable|string|max:255',
-            'phone' => 'nullable|string|unique:employees,phone',
+            'phone' => [
+                'nullable',
+                'string',
+                Rule::unique('employees', 'phone')->where('salon_id', $this->user()->salon_id),
+            ],
             'position' => 'sometimes|string|max:255',
             'hire_date' => 'nullable|date',
-            'user_id' => 'nullable|exists:users,id',
+            'user_id' => [
+                'nullable',
+                Rule::exists('users', 'id')->where('salon_id', $this->user()->salon_id),
+            ],
             'is_active' => 'sometimes|boolean'
         ];
     }

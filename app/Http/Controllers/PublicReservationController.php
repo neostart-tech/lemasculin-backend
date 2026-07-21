@@ -37,9 +37,11 @@ class PublicReservationController extends Controller
             ]
         );
 
-        // Trouver ou créer le client par son téléphone
         $client = Client::firstOrCreate(
-            ['phone' => $request->tel],
+            [
+                'salon_id' => $salon->id,
+                'phone' => $request->tel,
+            ],
             [
                 'first_name' => $request->nom,
                 'last_name' => '',

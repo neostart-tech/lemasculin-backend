@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Client;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class StoreClientRequest extends FormRequest
 {
@@ -22,8 +23,16 @@ class StoreClientRequest extends FormRequest
         return [
             'first_name' => 'required|string|max:255',
             'last_name' => 'nullable|string|max:255',
-            'email' => 'nullable|email|unique:clients,email',
-            'phone' => 'required|string|unique:clients,phone',
+            'email' => [
+                'nullable',
+                'email',
+                Rule::unique('clients', 'email')->where('salon_id', $this->user()->salon_id),
+            ],
+            'phone' => [
+                'required',
+                'string',
+                Rule::unique('clients', 'phone')->where('salon_id', $this->user()->salon_id),
+            ],
             'birthday' => 'nullable|date',
             'gender' => 'nullable|in:male,female,other',
             'client_category_id' => 'required|exists:client_categories,id',
