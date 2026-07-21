@@ -52,4 +52,14 @@ class Salon extends Model
     {
         return $this->hasMany(Reservation::class);
     }
+
+    public function originatedReferrals()
+    {
+        return $this->hasMany(Referral::class, 'origin_salon_id');
+    }
+
+    public function convertedReferrals()
+    {
+        return $this->hasMany(Referral::class, 'conversion_salon_id');
+    }
 }
