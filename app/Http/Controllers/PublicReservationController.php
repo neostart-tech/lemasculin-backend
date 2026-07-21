@@ -6,6 +6,7 @@ use App\Models\Reservation;
 use App\Models\Service;
 use App\Models\Client;
 use App\Models\Employee;
+use App\Models\Salon;
 use Illuminate\Http\Request;
 
 class PublicReservationController extends Controller
@@ -15,6 +16,8 @@ class PublicReservationController extends Controller
      */
     public function store(Request $request)
     {
+        $salon = $this->salon($request);
+
         $request->validate([
             'service_id' => 'required|exists:services,id',
             'date' => 'required|date',
@@ -45,22 +48,28 @@ class PublicReservationController extends Controller
             ]
         );
 
-        $service = Service::findOrFail($request->service_id);
+        $service = Service::query()
+            ->where('salon_id', $salon->id)
+            ->findOrFail($request->service_id);
 
         $employee = null;
         if ($request->expert && $request->expert !== 'dispo') {
-            $employee = Employee::find($request->expert);
+            $employee = Employee::query()
+                ->where('salon_id', $salon->id)
+                ->find($request->expert);
         }
         
-        // Par défaut, on assigne au premier employé si non spécifié
         if (!$employee) {
-            $employee = Employee::first();
+            $employee = Employee::query()
+                ->where('salon_id', $salon->id)
+                ->where('is_active', true)
+                ->first();
             if (!$employee) {
-                // Auto-créer un employé par défaut s'il n'y en a pas
                 $employee = Employee::create([
+                    'salon_id' => $salon->id,
                     'first_name' => 'Maître',
                     'last_name' => 'Barbier',
-                    'phone' => '00000000',
+                    'phone' => $this->defaultEmployeePhone($salon),
                     'is_active' => true,
                 ]);
             }
@@ -73,6 +82,7 @@ class PublicReservationController extends Controller
         $scheduledAt = $request->date . ' ' . $request->time . ':00';
 
         $reservation = Reservation::create([
+            'salon_id' => $salon->id,
             'client_id' => $client->id,
             'service_id' => $service->id,
             'employee_id' => $employee->id,
@@ -93,31 +103,38 @@ class PublicReservationController extends Controller
      */
     public function getSlots(Request $request)
     {
+        $salon = $this->salon($request);
+
         $request->validate([
             'date' => 'required|date',
             'service_id' => 'required|exists:services,id'
         ]);
 
         $date = $request->date;
-        $service = Service::find($request->service_id);
+        $service = Service::query()
+            ->where('salon_id', $salon->id)
+            ->findOrFail($request->service_id);
         $duration = $service->duration_minutes ?? 45; // en minutes
 
         $salonOpen = 9; // 09:00
         $salonClose = 19; // 19:00
 
-        // Récupérer toutes les réservations actives pour ce jour
         $reservations = Reservation::with('service')
+            ->where('salon_id', $salon->id)
             ->whereDate('scheduled_at', $date)
             ->whereNotIn('status', ['cancelled', 'no-show'])
             ->get();
 
-        $employeesCount = Employee::count();
+        $employeesCount = Employee::query()
+            ->where('salon_id', $salon->id)
+            ->where('is_active', true)
+            ->count();
         if ($employeesCount === 0) {
-            // Auto-créer un employé par défaut pour le développement
             Employee::create([
+                'salon_id' => $salon->id,
                 'first_name' => 'Maître',
                 'last_name' => 'Barbier',
-                'phone' => '00000000',
+                'phone' => $this->defaultEmployeePhone($salon),
                 'is_active' => true,
             ]);
             $employeesCount = 1;
@@ -177,5 +194,15 @@ class PublicReservationController extends Controller
         }
 
         return response()->json($slots);
+    }
+
+    private function salon(Request $request): Salon
+    {
+        return $request->attributes->get('salon');
+    }
+
+    private function defaultEmployeePhone(Salon $salon): string
+    {
+        return $salon->is_default ? '00000000' : '00000000-'.$salon->id;
     }
 }

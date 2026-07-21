@@ -12,7 +12,7 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware) {
-        // Résolution transparente : l'ancien frontend utilise le salon par défaut.
+        // Resolve the tenant context before API controllers are executed.
         $middleware->appendToGroup('api', \App\Http\Middleware\ResolveSalon::class);
 
         $middleware->alias([

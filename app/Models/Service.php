@@ -9,12 +9,21 @@ class Service extends Model
 {
     use HasFactory;
 
-    protected $fillable = ['name', 'description', 'price', 'duration_minutes', 'is_active', 'category_name', 'category_subtitle'];
+    protected $fillable = ['salon_id', 'name', 'description', 'price', 'duration_minutes', 'is_active', 'category_name', 'category_subtitle'];
 
     protected $casts = [
         'is_active' => 'boolean',
         'price' => 'decimal:2',
     ];
+
+    protected $hidden = [
+        'salon_id',
+    ];
+
+    public function salon()
+    {
+        return $this->belongsTo(Salon::class);
+    }
 
     public function reservations()
     {

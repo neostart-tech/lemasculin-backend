@@ -27,4 +27,19 @@ class Salon extends Model
         'is_default' => 'boolean',
         'settings' => 'array',
     ];
+
+    public function employees()
+    {
+        return $this->hasMany(Employee::class);
+    }
+
+    public function services()
+    {
+        return $this->hasMany(Service::class);
+    }
+
+    public function reservations()
+    {
+        return $this->hasMany(Reservation::class);
+    }
 }

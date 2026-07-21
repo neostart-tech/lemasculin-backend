@@ -17,17 +17,14 @@ class ResolveSalon
 
     public function handle(Request $request, Closure $next): Response
     {
-        // Permet de déployer le code avant ou pendant la migration sans casser
-        // les routes existantes. Tant que la table n'existe pas, aucun nouveau
-        // comportement n'est appliqué.
+        // Keep API bootstrapping available while database migrations are pending.
         if (!Schema::hasTable('salons')) {
             return $next($request);
         }
 
         $salon = $this->resolveSalon($request);
 
-        // La migration crée toujours un salon historique. Cette garde protège
-        // néanmoins l'application en cas de suppression manuelle des données.
+        // Missing tenant data is tolerated to keep maintenance commands operational.
         if ($salon) {
             $this->currentSalon->set($salon);
             $request->attributes->set('salon', $salon);

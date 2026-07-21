@@ -10,7 +10,7 @@ class Reservation extends Model
     use HasFactory;
 
     protected $fillable = [
-        'client_id', 'service_id', 'employee_id', 
+        'salon_id', 'client_id', 'service_id', 'employee_id',
         'scheduled_at', 'status', 'notes', 'total_price'
     ];
 
@@ -18,6 +18,15 @@ class Reservation extends Model
         'scheduled_at' => 'datetime',
         'total_price' => 'decimal:2',
     ];
+
+    protected $hidden = [
+        'salon_id',
+    ];
+
+    public function salon()
+    {
+        return $this->belongsTo(Salon::class);
+    }
 
     public function client()
     {

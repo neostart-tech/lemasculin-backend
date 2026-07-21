@@ -10,7 +10,7 @@ class Employee extends Model
     use HasFactory;
 
     protected $fillable = [
-        'user_id', 'first_name', 'last_name', 'phone', 
+        'salon_id', 'user_id', 'first_name', 'last_name', 'phone',
         'position', 'hire_date', 'is_active'
     ];
 
@@ -18,6 +18,15 @@ class Employee extends Model
         'hire_date' => 'date',
         'is_active' => 'boolean',
     ];
+
+    protected $hidden = [
+        'salon_id',
+    ];
+
+    public function salon()
+    {
+        return $this->belongsTo(Salon::class);
+    }
 
     public function user()
     {
