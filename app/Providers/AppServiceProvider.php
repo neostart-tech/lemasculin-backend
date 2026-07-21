@@ -12,7 +12,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // Un contexte isolé par requête, partagé par les contrôleurs et services.
+        $this->app->scoped(\App\Services\CurrentSalon::class, function () {
+            return new \App\Services\CurrentSalon();
+        });
     }
 
     /**
