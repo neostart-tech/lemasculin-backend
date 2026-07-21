@@ -47,7 +47,10 @@ class CommandeController extends Controller
             'items.stockItem',
             'payments',
             'user'
-        ])->latest()->get();
+        ])
+            ->where('salon_id', auth()->user()->salon_id)
+            ->latest()
+            ->get();
         return CommandeResource::collection($commandes);
     }
 
@@ -61,6 +64,7 @@ class CommandeController extends Controller
             'payments'
         ])
             ->where('user_id', auth()->id())
+            ->where('salon_id', auth()->user()->salon_id)
             ->findOrFail($id);
 
         return new CommandeResource($commande);
@@ -86,7 +90,10 @@ class CommandeController extends Controller
             $lignes = [];
 
             foreach ($request->articles as $item) {
-                $article = StockItem::lockForUpdate()->findOrFail($item['article_id']);
+                $article = StockItem::query()
+                    ->where('salon_id', auth()->user()->salon_id)
+                    ->lockForUpdate()
+                    ->findOrFail($item['article_id']);
 
                 if ($article->current_stock < $item['quantite']) {
                     throw new \Exception("Stock insuffisant pour " . $article->name);
@@ -104,6 +111,7 @@ class CommandeController extends Controller
 
             // Création commande
             $commande = Order::create([
+                'salon_id' => auth()->user()->salon_id,
                 'id' => \Illuminate\Support\Str::uuid(),
                 'reference' => 'CMD-' . time(),
                 'total_price' => $total,
@@ -126,6 +134,7 @@ class CommandeController extends Controller
 
             // Paiement (PENDING)
             $paiement = Payment::create([
+                'salon_id' => auth()->user()->salon_id,
                 'order_id' => $commande->id,
                 'moyen_paiement' => $request->gateway_id,
                 'transaction_id' => 'TMP-' . uniqid(),
@@ -168,6 +177,8 @@ class CommandeController extends Controller
 
     public function traiterCommande(Order $commande)
     {
+        abort_unless((int) $commande->salon_id === (int) auth()->user()->salon_id, 404);
+
         $commande->update([
             'status' => 'traite'
         ]);

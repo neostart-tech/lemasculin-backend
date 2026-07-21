@@ -10,8 +10,13 @@ class Subscription extends Model
     use HasFactory;
 
     protected $fillable = [
+        'salon_id',
         'client_id', 'subscription_plan_id', 'start_date', 'end_date', 
         'remaining_uses', 'status'
+    ];
+
+    protected $hidden = [
+        'salon_id',
     ];
 
     protected $casts = [

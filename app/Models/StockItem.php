@@ -10,9 +10,14 @@ class StockItem extends Model
     use HasFactory;
 
     protected $fillable = [
+        'salon_id',
         'name', 'description', 'sku', 'current_stock', 
         'min_stock', 'unit', 'unit_price', 'is_active',
         'category', 'brand', 'status', 'image'
+    ];
+
+    protected $hidden = [
+        'salon_id',
     ];
 
     protected $casts = [

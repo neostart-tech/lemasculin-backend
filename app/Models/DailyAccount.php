@@ -10,9 +10,14 @@ class DailyAccount extends Model
     use HasFactory;
 
     protected $fillable = [
+        'salon_id',
         'date', 'opening_balance', 'closing_balance', 'total_income', 
         'total_expense', 'expected_cash', 'actual_cash', 
         'difference', 'status', 'notes', 'closed_by'
+    ];
+
+    protected $hidden = [
+        'salon_id',
     ];
 
     protected $casts = [

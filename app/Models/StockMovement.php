@@ -10,9 +10,15 @@ class StockMovement extends Model
     use HasFactory;
 
     protected $fillable = [
+        'salon_id',
         'stock_item_id', 'quantity', 'type', 'reason', 
         'user_id', 'employee_id', 'reservation_id', 'notes'
     ];
+
+    protected $hidden = [
+        'salon_id',
+    ];
+
 
     public function stockItem()
     {

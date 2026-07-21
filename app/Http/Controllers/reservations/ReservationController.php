@@ -118,6 +118,7 @@ class ReservationController extends Controller
 
             // Création du paiement (PENDING)
             $paiement = \App\Models\Payment::create([
+                'salon_id' => $reservation->salon_id,
                 'reservation_id'        => $reservation->id,
                 'payment_method'        => 'Semoa',
                 'transaction_id'        => 'TMP-' . uniqid(),

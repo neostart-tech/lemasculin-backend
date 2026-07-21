@@ -16,9 +16,14 @@ use App\Notifications\StockEpuiseNotification;
 use Illuminate\Http\Request;
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
+use App\Services\CurrentSalon;
 
 class PaiementController extends Controller
 {
+    public function __construct(private readonly CurrentSalon $currentSalon)
+    {
+    }
+
     /**
      * Callback Semoa (appelé par CashPay)
      */
@@ -92,7 +97,10 @@ class PaiementController extends Controller
 
                     // Notifications stock
                     $stockRestant = $article->current_stock;
-                    $admins = User::where('role', 'admin')->get();
+                    $admins = User::query()
+                        ->where('salon_id', $paiement->salon_id)
+                        ->where('role', 'admin')
+                        ->get();
 
                     if ($stockRestant === 0) {
                         Notification::send(
@@ -109,7 +117,10 @@ class PaiementController extends Controller
 
                 // Notification commande terminée aux admins
                 Notification::send(
-                    User::where('role', 'admin')->get(),
+                    User::query()
+                        ->where('salon_id', $paiement->salon_id)
+                        ->where('role', 'admin')
+                        ->get(),
                     new NouvelleCommandeNotification($commande)
                 );
             }
@@ -118,15 +129,22 @@ class PaiementController extends Controller
         return response()->json(['success' => true]);
     }
 
-    public function show($id)
+    public function show(Request $request, $id)
     {
-        $paiement = Payment::with('order')->findOrFail($id);
+        $salon = $this->currentSalon->forRequest($request);
+        $paiement = Payment::with('order')
+            ->where('salon_id', $salon->id)
+            ->findOrFail($id);
         return response()->json(new PaiementResource($paiement));
     }
 
     public function index(Request $request)
     {
-        $paiements = Payment::with('order')->latest()->get();
+        $salon = $this->currentSalon->forRequest($request);
+        $paiements = Payment::with('order')
+            ->where('salon_id', $salon->id)
+            ->latest()
+            ->get();
         return response()->json(PaiementResource::collection($paiements));
     }
 }

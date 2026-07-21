@@ -14,6 +14,7 @@ class PaymentService
     {
         // Integration with Stripe or FedaPay would go here
         $payment = Payment::create([
+            'salon_id' => $reservation->salon_id,
             'client_id' => $data['client_id'],
             'reservation_id' => $data['reservation_id'] ?? null,
             'amount' => $data['amount'],

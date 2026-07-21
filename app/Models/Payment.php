@@ -10,8 +10,13 @@ class Payment extends Model
     use HasFactory;
 
     protected $fillable = [
+        'salon_id',
         'client_id', 'reservation_id', 'order_id', 'amount', 
         'payment_method', 'status', 'transaction_id', 'details'
+    ];
+
+    protected $hidden = [
+        'salon_id',
     ];
 
     protected $casts = [

@@ -11,8 +11,14 @@ class Order extends Model
     use HasFactory, HasUuids;
 
     protected $fillable = [
+        'salon_id',
         'id', 'reference', 'total_price', 'status', 'user_id'
     ];
+
+    protected $hidden = [
+        'salon_id',
+    ];
+
 
     public function user()
     {
