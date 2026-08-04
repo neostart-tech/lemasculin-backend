@@ -53,6 +53,16 @@ class Salon extends Model
         return $this->hasMany(Reservation::class);
     }
 
+    public function workingHours()
+    {
+        return $this->hasMany(EmployeeWorkingHour::class);
+    }
+
+    public function employeeUnavailabilities()
+    {
+        return $this->hasMany(EmployeeUnavailability::class);
+    }
+
     public function originatedReferrals()
     {
         return $this->hasMany(Referral::class, 'origin_salon_id');

@@ -2,16 +2,22 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
 
 class Employee extends Model
 {
     use HasFactory;
 
     protected $fillable = [
-        'salon_id', 'user_id', 'first_name', 'last_name', 'phone',
-        'position', 'hire_date', 'is_active'
+        'salon_id',
+        'user_id',
+        'first_name',
+        'last_name',
+        'phone',
+        'position',
+        'hire_date',
+        'is_active',
     ];
 
     protected $casts = [
@@ -31,6 +37,23 @@ class Employee extends Model
     public function user()
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function services()
+    {
+        return $this->belongsToMany(Service::class)
+            ->using(EmployeeService::class)
+            ->withTimestamps();
+    }
+
+    public function workingHours()
+    {
+        return $this->hasMany(EmployeeWorkingHour::class);
+    }
+
+    public function unavailabilities()
+    {
+        return $this->hasMany(EmployeeUnavailability::class);
     }
 
     public function reservations()

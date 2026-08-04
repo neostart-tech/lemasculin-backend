@@ -59,4 +59,12 @@ class User extends Authenticatable
     {
         return $this->hasOne(Employee::class);
     }
+
+    public function createdEmployeeUnavailabilities()
+    {
+        return $this->hasMany(
+            EmployeeUnavailability::class,
+            'created_by'
+        );
+    }
 }
