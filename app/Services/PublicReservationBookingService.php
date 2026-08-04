@@ -14,7 +14,8 @@ use Illuminate\Validation\ValidationException;
 class PublicReservationBookingService
 {
     public function __construct(
-        private readonly EmployeeAvailabilityService $availability
+        private readonly EmployeeAvailabilityService $availability,
+        private readonly ReservationDepositService $deposits
     ) {
     }
 
@@ -87,6 +88,9 @@ class PublicReservationBookingService
                 'UTC'
             );
 
+            $depositRequiredAmount = $this->deposits
+                ->requiredAmount($salon, $service);
+
             return Reservation::query()->create([
                 'salon_id' => $salon->id,
                 'client_id' => $client->id,
@@ -96,6 +100,8 @@ class PublicReservationBookingService
                     ->setTimezone($applicationTimezone)
                     ->format('Y-m-d H:i:s'),
                 'total_price' => $service->price,
+                'deposit_required_amount' => $depositRequiredAmount,
+                'deposit_paid_amount' => 0,
                 'status' => 'pending',
                 'notes' => 'Réservation web',
             ]);

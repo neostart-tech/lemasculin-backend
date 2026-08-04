@@ -20,6 +20,10 @@ Route::post('/paiements/callback', 'App\Http\Controllers\Paiements\PaiementContr
 // Web Reservations (Public)
 Route::post('/public/reservations', 'App\Http\Controllers\PublicReservationController@store');
 Route::get('/public/slots', 'App\Http\Controllers\PublicReservationController@getSlots');
+Route::get(
+    '/public/reservation-settings',
+    'App\\Http\\Controllers\\ReservationDepositSettingsController@publicShow'
+);
 
 // Protected routes
 Route::middleware('auth:sanctum')->group(function () {
@@ -35,6 +39,14 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/stats/dashboard', 'App\Http\Controllers\StatController@dashboard');
         Route::get('/reports', 'App\Http\Controllers\ReportController@index');
         Route::post('/reports/generate', 'App\Http\Controllers\ReportController@generate');
+        Route::get(
+            '/salon/reservation-settings',
+            'App\\Http\\Controllers\\ReservationDepositSettingsController@show'
+        );
+        Route::put(
+            '/salon/reservation-settings',
+            'App\\Http\\Controllers\\ReservationDepositSettingsController@update'
+        );
         Route::get(
             '/employees/{employee}/availability',
             'App\\Http\\Controllers\\EmployeeAvailabilityController@show'
@@ -78,10 +90,24 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/gateways', 'App\Http\Controllers\gateways\GatewayController@index');
 
     // Reservations
-    Route::get('/reservations', 'App\Http\Controllers\ReservationController@index');
-    Route::post('/reservations', 'App\Http\Controllers\ReservationController@store');
-    Route::get('/reservations/{reservation}', 'App\Http\Controllers\ReservationController@show');
-    Route::post('/reservations/{reservation}/traiter', 'App\Http\Controllers\ReservationController@updateStatus');
+    Route::middleware('checkrole:admin,manager')->group(function () {
+        Route::get(
+            '/reservations',
+            'App\Http\Controllers\ReservationController@index'
+        );
+        Route::post(
+            '/reservations',
+            'App\Http\Controllers\ReservationController@store'
+        );
+        Route::get(
+            '/reservations/{reservation}',
+            'App\Http\Controllers\ReservationController@show'
+        );
+        Route::post(
+            '/reservations/{reservation}/traiter',
+            'App\Http\Controllers\ReservationController@updateStatus'
+        );
+    });
     
     // Commandes (Articles)
     Route::get('/commandes', 'App\Http\Controllers\commandes\CommandeController@index');
