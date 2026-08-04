@@ -143,13 +143,22 @@ class TwoSalonIntegrationTest extends TestCase
     {
         $service = $this->createService($this->sabEsthetic, 'PUBLIC');
         $employee = $this->createEmployee($this->sabEsthetic, 'PUBLIC');
+        $scheduledDate = now()->addDays(7);
         $phone = 'TEST-SAB-'.Str::lower(Str::random(10));
+
+        $employee->services()->attach($service->id);
+        $employee->workingHours()->create([
+            'day_of_week' => $scheduledDate->dayOfWeekIso,
+            'start_time' => '09:00:00',
+            'end_time' => '19:00:00',
+            'is_active' => true,
+        ]);
 
         $response = $this
             ->withHeader('X-Salon-Slug', 'sab-esthetic')
             ->postJson('/api/public/reservations', [
                 'service_id' => $service->id,
-                'date' => now()->addDays(7)->toDateString(),
+                'date' => $scheduledDate->toDateString(),
                 'time' => '10:00',
                 'nom' => 'Cliente Sab Test',
                 'tel' => $phone,
@@ -181,6 +190,18 @@ class TwoSalonIntegrationTest extends TestCase
     {
         $service = $this->createService($this->leMasculin, 'DEFAULT');
         $employee = $this->createEmployee($this->leMasculin, 'DEFAULT');
+
+        $employee->services()->attach($service->id);
+
+        foreach (range(1, 7) as $dayOfWeek) {
+            $employee->workingHours()->create([
+                'day_of_week' => $dayOfWeek,
+                'start_time' => '09:00:00',
+                'end_time' => '19:00:00',
+                'is_active' => true,
+            ]);
+        }
+
 
         $response = $this->postJson('/api/public/reservations', [
             'service_id' => $service->id,

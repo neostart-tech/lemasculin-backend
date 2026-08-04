@@ -9,25 +9,20 @@ use App\Models\Salon;
 use App\Models\Service;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\DB;
 use LogicException;
 
 class EmployeeAvailabilityService
 {
     private const DEFAULT_DURATION_MINUTES = 45;
 
-    /**
-     * Ces statuts ne doivent pas immobiliser un employé.
-     * Tous les autres statuts conservent le comportement historique.
-     */
     private const NON_BLOCKING_RESERVATION_STATUSES = [
         'cancelled',
         'no-show',
     ];
 
-    /**
-     * Retourne les employés réellement disponibles pour le créneau demandé.
-     */
     public function availableEmployees(
         Salon $salon,
         Service $service,
@@ -38,46 +33,18 @@ class EmployeeAvailabilityService
         [$localStart, $localEnd, $databaseStart, $databaseEnd]
             = $this->slotPeriod($salon, $service, $startsAt);
 
-        /*
-         * Les horaires hebdomadaires actuels ne permettent pas
-         * de représenter une plage traversant minuit.
-         */
         if (!$localStart->isSameDay($localEnd)) {
             return new Collection();
         }
 
-        $employees = Employee::query()
-            ->where('salon_id', $salon->id)
-            ->where('is_active', true)
-            ->whereHas('services', function ($query) use (
+        $employees = $this
+            ->eligibleEmployeesQuery(
                 $salon,
-                $service
-            ): void {
-                $query
-                    ->whereKey($service->id)
-                    ->where('services.salon_id', $salon->id);
-            })
-            ->whereHas('workingHours', function ($query) use (
-                $salon,
+                $service,
                 $localStart,
                 $localEnd
-            ): void {
-                $query
-                    ->where('salon_id', $salon->id)
-                    ->where('day_of_week', $localStart->dayOfWeekIso)
-                    ->where('is_active', true)
-                    ->where(
-                        'start_time',
-                        '<=',
-                        $localStart->format('H:i:s')
-                    )
-                    ->where(
-                        'end_time',
-                        '>=',
-                        $localEnd->format('H:i:s')
-                    );
-            })
-            ->orderBy('id')
+            )
+            ->orderBy('employees.id')
             ->get();
 
         if ($employees->isEmpty()) {
@@ -133,9 +100,66 @@ class EmployeeAvailabilityService
             ->values();
     }
 
-    /**
-     * Retourne le nombre de réservations simultanées encore possibles.
-     */
+    public function lockAvailableEmployee(
+        Salon $salon,
+        Service $service,
+        CarbonInterface|string $startsAt,
+        ?int $requestedEmployeeId = null
+    ): ?Employee {
+        if (DB::transactionLevel() === 0) {
+            throw new LogicException(
+                'Employee locking requires an active database transaction.'
+            );
+        }
+
+        $this->assertServiceBelongsToSalon($salon, $service);
+
+        [$localStart, $localEnd] = $this->slotPeriod(
+            $salon,
+            $service,
+            $startsAt
+        );
+
+        if (!$localStart->isSameDay($localEnd)) {
+            return null;
+        }
+
+        $lockQuery = $this->eligibleEmployeesQuery(
+            $salon,
+            $service,
+            $localStart,
+            $localEnd
+        );
+
+        if ($requestedEmployeeId !== null) {
+            $lockQuery->whereKey($requestedEmployeeId);
+        }
+
+        $lockedEmployees = $lockQuery
+            ->orderBy('employees.id')
+            ->lockForUpdate()
+            ->get();
+
+        if ($lockedEmployees->isEmpty()) {
+            return null;
+        }
+
+        $availableEmployees = $this->availableEmployees(
+            $salon,
+            $service,
+            $startsAt
+        );
+
+        if ($requestedEmployeeId !== null) {
+            return $availableEmployees->first(
+                static fn (Employee $employee): bool =>
+                    (int) $employee->id === $requestedEmployeeId
+            );
+        }
+
+        return $availableEmployees->first();
+    }
+
     public function capacity(
         Salon $salon,
         Service $service,
@@ -146,9 +170,6 @@ class EmployeeAvailabilityService
             ->count();
     }
 
-    /**
-     * Vérifie la disponibilité d'un employé précis.
-     */
     public function isEmployeeAvailable(
         Employee $employee,
         Service $service,
@@ -168,6 +189,45 @@ class EmployeeAvailabilityService
             );
     }
 
+    private function eligibleEmployeesQuery(
+        Salon $salon,
+        Service $service,
+        CarbonImmutable $localStart,
+        CarbonImmutable $localEnd
+    ): Builder {
+        return Employee::query()
+            ->where('salon_id', $salon->id)
+            ->where('is_active', true)
+            ->whereHas('services', function ($query) use (
+                $salon,
+                $service
+            ): void {
+                $query
+                    ->whereKey($service->id)
+                    ->where('services.salon_id', $salon->id);
+            })
+            ->whereHas('workingHours', function ($query) use (
+                $salon,
+                $localStart,
+                $localEnd
+            ): void {
+                $query
+                    ->where('salon_id', $salon->id)
+                    ->where('day_of_week', $localStart->dayOfWeekIso)
+                    ->where('is_active', true)
+                    ->where(
+                        'start_time',
+                        '<=',
+                        $localStart->format('H:i:s')
+                    )
+                    ->where(
+                        'end_time',
+                        '>=',
+                        $localEnd->format('H:i:s')
+                    );
+            });
+    }
+
     private function assertServiceBelongsToSalon(
         Salon $salon,
         Service $service
@@ -179,14 +239,6 @@ class EmployeeAvailabilityService
         }
     }
 
-    /**
-     * @return array{
-     *     0: CarbonImmutable,
-     *     1: CarbonImmutable,
-     *     2: string,
-     *     3: string
-     * }
-     */
     private function slotPeriod(
         Salon $salon,
         Service $service,
