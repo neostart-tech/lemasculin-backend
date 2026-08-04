@@ -67,4 +67,12 @@ class User extends Authenticatable
             'created_by'
         );
     }
+
+    public function reservationReschedules()
+    {
+        return $this->hasMany(
+            ReservationReschedule::class,
+            'rescheduled_by_user_id'
+        );
+    }
 }

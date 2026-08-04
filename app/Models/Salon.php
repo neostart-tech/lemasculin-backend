@@ -53,6 +53,16 @@ class Salon extends Model
         return $this->hasMany(Reservation::class);
     }
 
+    public function payments()
+    {
+        return $this->hasMany(Payment::class);
+    }
+
+    public function reservationReschedules()
+    {
+        return $this->hasMany(ReservationReschedule::class);
+    }
+
     public function workingHours()
     {
         return $this->hasMany(EmployeeWorkingHour::class);

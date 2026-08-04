@@ -30,7 +30,7 @@ class MultiSalonOperationalScopeTest extends TestCase
             'app/Http/Controllers/ReportController.php',
             'app/Http/Controllers/StockController.php',
             'app/Http/Controllers/SubscriptionController.php',
-            'app/Http/Controllers/paiements/PaiementController.php',
+            'app/Http/Controllers/Paiements/PaiementController.php',
         ] as $path) {
             $content = file_get_contents($this->projectPath($path));
             $this->assertStringContainsString("where('salon_id'", $content);
@@ -43,17 +43,37 @@ class MultiSalonOperationalScopeTest extends TestCase
         $this->assertStringContainsString("'salon_id' => auth()->user()->salon_id", $content);
     }
 
-    public function test_api_routes_remain_unchanged(): void
+    public function test_operational_api_routes_remain_available(): void
     {
-        $routes = file_get_contents($this->projectPath('routes/api.php'));
+        $routes = file_get_contents(
+            $this->projectPath('routes/api.php')
+        );
+
         foreach ([
-            "Route::apiResource('payments'",
             "Route::apiResource('stock'",
             "Route::apiResource('subscriptions'",
             "Route::get('/daily-accounts'",
             "Route::get('/reports'",
         ] as $route) {
-            $this->assertStringContainsString($route, $routes);
+            $this->assertStringContainsString(
+                $route,
+                $routes
+            );
         }
+
+        $this->assertStringContainsString(
+            "Route::apiResource(",
+            $routes
+        );
+
+        $this->assertStringContainsString(
+            "'payments',",
+            $routes
+        );
+
+        $this->assertStringContainsString(
+            ")->only(['index', 'store', 'show']);",
+            $routes
+        );
     }
 }

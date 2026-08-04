@@ -92,7 +92,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('subscriptions', 'App\Http\Controllers\SubscriptionController');
     Route::post('/subscriptions/{subscription}/cancel', 'App\Http\Controllers\SubscriptionController@cancel');
 
-    Route::apiResource('payments', 'App\Http\Controllers\Paiements\PaiementController');
+    Route::apiResource(
+        'payments',
+        'App\Http\Controllers\Paiements\PaiementController'
+    )->only(['index', 'store', 'show']);
     Route::post('/daily-accounts', 'App\Http\Controllers\DailyAccountController@store');
 
     Route::get('/alerts', 'App\Http\Controllers\AlertController@index');

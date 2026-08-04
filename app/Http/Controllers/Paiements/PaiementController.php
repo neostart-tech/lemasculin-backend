@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Paiements;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Payment\StorePaymentRequest;
 use App\Http\Resources\PaiementResource;
 use App\Models\Payment;
 use App\Models\Order;
@@ -17,11 +18,14 @@ use Illuminate\Http\Request;
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 use App\Services\CurrentSalon;
+use App\Services\PaymentService;
 
 class PaiementController extends Controller
 {
-    public function __construct(private readonly CurrentSalon $currentSalon)
-    {
+    public function __construct(
+        private readonly CurrentSalon $currentSalon,
+        private readonly PaymentService $paymentService
+    ) {
     }
 
     /**
@@ -74,7 +78,10 @@ class PaiementController extends Controller
             }
 
             // Paiement OK
-            $paiement->update(['status' => 'paid']);
+            $paiement->update([
+                'status' => 'paid',
+                'paid_at' => now(),
+            ]);
             $commande = $paiement->order;
             if ($commande) {
                 $commande->update(['status' => 'paid']);
@@ -127,6 +134,18 @@ class PaiementController extends Controller
         });
 
         return response()->json(['success' => true]);
+    }
+
+    public function store(StorePaymentRequest $request)
+    {
+        $salon = $this->currentSalon->forRequest($request);
+
+        $payment = $this->paymentService->processPayment(
+            $salon,
+            $request->validated()
+        );
+
+        return response()->json($payment, 201);
     }
 
     public function show(Request $request, $id)
