@@ -7,6 +7,8 @@ use App\Models\Service;
 use App\Models\Client;
 use App\Models\Employee;
 use App\Models\Salon;
+use App\Services\EmployeeAvailabilityService;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 
 class PublicReservationController extends Controller
@@ -103,95 +105,64 @@ class PublicReservationController extends Controller
     /**
      * Retourne les créneaux disponibles pour une date et un service.
      */
-    public function getSlots(Request $request)
-    {
+    public function getSlots(
+        Request $request,
+        EmployeeAvailabilityService $availability
+    ) {
         $salon = $this->salon($request);
 
         $request->validate([
             'date' => 'required|date',
-            'service_id' => 'required|exists:services,id'
+            'service_id' => 'required|exists:services,id',
         ]);
 
-        $date = $request->date;
         $service = Service::query()
             ->where('salon_id', $salon->id)
             ->findOrFail($request->service_id);
-        $duration = $service->duration_minutes ?? 45; // en minutes
 
-        $salonOpen = 9; // 09:00
-        $salonClose = 19; // 19:00
+        $timezone = (string) (
+            data_get($salon->settings, 'timezone')
+            ?: config('app.timezone', 'UTC')
+        );
 
-        $reservations = Reservation::with('service')
-            ->where('salon_id', $salon->id)
-            ->whereDate('scheduled_at', $date)
-            ->whereNotIn('status', ['cancelled', 'no-show'])
-            ->get();
-
-        $employeesCount = Employee::query()
-            ->where('salon_id', $salon->id)
-            ->where('is_active', true)
-            ->count();
-        if ($employeesCount === 0) {
-            Employee::create([
-                'salon_id' => $salon->id,
-                'first_name' => 'Maître',
-                'last_name' => 'Barbier',
-                'phone' => $this->defaultEmployeePhone($salon),
-                'is_active' => true,
-            ]);
-            $employeesCount = 1;
-        }
-
+        $now = CarbonImmutable::now($timezone);
+        $date = (string) $request->date;
         $slots = [];
-        
-        // Générer des créneaux toutes les 30 minutes
-        for ($hour = $salonOpen; $hour < $salonClose; $hour++) {
+
+        /*
+         * Le pas de 30 minutes et la plage 09:00-19:00 sont conservés
+         * afin de ne pas modifier le contrat utilisé par le frontend.
+         * La disponibilité réelle dépend désormais des compétences,
+         * horaires, absences et réservations de chaque employé.
+         */
+        for ($hour = 9; $hour < 19; $hour++) {
             foreach ([0, 30] as $minute) {
-                $timeString = sprintf('%02d:%02d', $hour, $minute);
-                $startMinutes = $hour * 60 + $minute;
-                $endMinutes = $startMinutes + $duration;
+                $time = sprintf('%02d:%02d', $hour, $minute);
 
-                // Si le service déborde de l'heure de fermeture
-                if ($endMinutes > ($salonClose * 60)) {
+                $startsAt = CarbonImmutable::createFromFormat(
+                    'Y-m-d H:i',
+                    $date.' '.$time,
+                    $timezone
+                );
+
+                if (!$startsAt) {
                     continue;
                 }
 
-                // Si le créneau est dans le passé pour aujourd'hui
-                $isToday = $date === now()->format('Y-m-d');
-                $currentMinutes = now()->hour * 60 + now()->minute;
-                if ($isToday && $startMinutes <= $currentMinutes) {
-                    $slots[] = [
-                        'time' => $timeString,
-                        'unavailable' => true
-                    ];
-                    continue;
+                $unavailable = $startsAt->lessThanOrEqualTo($now);
+
+                if (!$unavailable) {
+                    $unavailable = $availability->capacity(
+                        $salon,
+                        $service,
+                        $startsAt
+                    ) === 0;
                 }
 
-                $overlappingReservations = 0;
-                foreach ($reservations as $res) {
-                    $resStart = \Carbon\Carbon::parse($res->scheduled_at);
-                    $resStartMinutes = $resStart->hour * 60 + $resStart->minute;
-                    $resDuration = $res->service->duration_minutes ?? 45;
-                    $resEndMinutes = $resStartMinutes + $resDuration;
-
-                    // Chevauchement
-                    if ($startMinutes < $resEndMinutes && $endMinutes > $resStartMinutes) {
-                        $overlappingReservations++;
-                    }
-                }
-
-                // Si tous les employés sont occupés
-                if ($overlappingReservations >= $employeesCount) {
-                    $slots[] = [
-                        'time' => $timeString,
-                        'unavailable' => true
-                    ];
-                } else {
-                    $slots[] = [
-                        'time' => $timeString,
-                        'unavailable' => false
-                    ];
-                }
+                $slots[] = [
+                    'time' => $time,
+                    'unavailable' => $unavailable,
+                ];
             }
         }
 
