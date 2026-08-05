@@ -19,12 +19,16 @@ use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 use App\Services\CurrentSalon;
 use App\Services\PaymentService;
+use App\Services\PaymentSettlementService;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 
 class PaiementController extends Controller
 {
     public function __construct(
         private readonly CurrentSalon $currentSalon,
-        private readonly PaymentService $paymentService
+        private readonly PaymentService $paymentService,
+        private readonly PaymentSettlementService $settlementService
     ) {
     }
 
@@ -33,107 +37,209 @@ class PaiementController extends Controller
      */
     public function callback(Request $request)
     {
-        \Log::info("CALLBACK SEMOA RECU", [
-            'body' => $request->getContent(),
-            'all' => $request->all(),
-        ]);
-
         $token = $request->input('token');
-        if (!$token) {
-            return response()->json(['error' => 'Token manquant'], 400);
+
+        if (!is_string($token) || trim($token) === '') {
+            return response()->json([
+                'error' => 'Token manquant',
+            ], 400);
         }
 
         try {
             $payload = JWT::decode(
                 $token,
-                new Key(config('services.cashpay.apikey'), 'HS256')
+                new Key(
+                    config('services.cashpay.apikey'),
+                    'HS256'
+                )
             );
-        } catch (\Exception $e) {
-            \Log::error("JWT invalide", ['error' => $e->getMessage()]);
-            return response()->json(['error' => 'JWT invalide'], 400);
+        } catch (\Throwable) {
+            return response()->json([
+                'error' => 'JWT invalide',
+            ], 400);
         }
 
-        $paiement = Payment::with('order.items.stockItem')
-            ->where('transaction_id', $payload->order_reference)
+        $validated = Validator::make(
+            (array) $payload,
+            [
+                'order_reference' => [
+                    'required',
+                    'string',
+                    'max:255',
+                ],
+                'amount' => [
+                    'required',
+                    'numeric',
+                    'decimal:0,2',
+                    'min:0.01',
+                ],
+                'state' => [
+                    'required',
+                    'string',
+                    Rule::in(['Paid', 'Failed']),
+                ],
+            ]
+        )->validate();
+
+        $paiement = Payment::with(
+            'order.items.stockItem'
+        )
+            ->where(
+                'transaction_id',
+                $validated['order_reference']
+            )
             ->first();
 
         if (!$paiement) {
-            return response()->json(['error' => 'Paiement inconnu'], 404);
+            return response()->json([
+                'error' => 'Paiement inconnu',
+            ], 404);
         }
 
-        if ((int) $payload->amount !== (int) $paiement->amount) {
-            return response()->json(['error' => 'Montant incohérent'], 403);
+        if (
+            bccomp(
+                $this->money($validated['amount']),
+                $this->money($paiement->amount),
+                2
+            ) !== 0
+        ) {
+            return response()->json([
+                'error' => 'Montant incohérent',
+            ], 403);
         }
 
-        // Sécurité : éviter double callback
+        /*
+         * Les réservations utilisent immédiatement le service
+         * transactionnel. Le flux de commande et de stock est
+         * conservé provisoirement jusqu'à son durcissement dédié.
+         */
+        if ($paiement->order_id === null) {
+            if ($validated['state'] === 'Paid') {
+                $this->settlementService->markPaid(
+                    $paiement
+                );
+            } else {
+                $this->settlementService->markFailed(
+                    $paiement
+                );
+            }
+
+            return response()->json([
+                'success' => true,
+            ]);
+        }
+
         if ($paiement->status === 'paid') {
-            return response()->json(['success' => true]);
+            return response()->json([
+                'success' => true,
+            ]);
         }
 
-        DB::transaction(function () use ($payload, $paiement) {
+        DB::transaction(function () use (
+            $validated,
+            $paiement
+        ): void {
+            if ($validated['state'] !== 'Paid') {
+                $paiement->update([
+                    'status' => 'failed',
+                    'paid_at' => null,
+                ]);
 
-            if ($payload->state !== 'Paid') {
-                $paiement->update(['status' => 'failed']);
                 return;
             }
 
-            // Paiement OK
             $paiement->update([
                 'status' => 'paid',
                 'paid_at' => now(),
             ]);
+
             $commande = $paiement->order;
-            if ($commande) {
-                $commande->update(['status' => 'paid']);
 
-                // Envoyer notification à l’utilisateur
-                $commande->user->notify(new CommandeTermineeNotification($commande));
+            if (!$commande) {
+                return;
+            }
 
-                // Décrémentation stock des articles
-                foreach ($commande->items as $item) {
+            $commande->update(['status' => 'paid']);
 
-                    $article = $item->stockItem;
+            $commande->user->notify(
+                new CommandeTermineeNotification(
+                    $commande
+                )
+            );
 
-                    if ($article->current_stock < $item->quantity) {
-                        throw new \Exception(
-                            "Stock insuffisant pour l'article {$article->name}"
-                        );
-                    }
+            foreach ($commande->items as $item) {
+                $article = $item->stockItem;
 
-                    $article->decrement('current_stock', $item->quantity);
-
-                    // Notifications stock
-                    $stockRestant = $article->current_stock;
-                    $admins = User::query()
-                        ->where('salon_id', $paiement->salon_id)
-                        ->where('role', 'admin')
-                        ->get();
-
-                    if ($stockRestant === 0) {
-                        Notification::send(
-                            $admins,
-                            new StockEpuiseNotification($article)
-                        );
-                    } elseif ($stockRestant <= 3) {
-                        Notification::send(
-                            $admins,
-                            new StockFaibleNotification($article, $stockRestant)
-                        );
-                    }
+                if (
+                    $article->current_stock
+                    < $item->quantity
+                ) {
+                    throw new \Exception(
+                        "Stock insuffisant pour l'article "
+                        .$article->name
+                    );
                 }
 
-                // Notification commande terminée aux admins
-                Notification::send(
-                    User::query()
-                        ->where('salon_id', $paiement->salon_id)
-                        ->where('role', 'admin')
-                        ->get(),
-                    new NouvelleCommandeNotification($commande)
+                $article->decrement(
+                    'current_stock',
+                    $item->quantity
                 );
+
+                $stockRestant = $article->current_stock;
+
+                $admins = User::query()
+                    ->where(
+                        'salon_id',
+                        $paiement->salon_id
+                    )
+                    ->where('role', 'admin')
+                    ->get();
+
+                if ($stockRestant === 0) {
+                    Notification::send(
+                        $admins,
+                        new StockEpuiseNotification(
+                            $article
+                        )
+                    );
+                } elseif ($stockRestant <= 3) {
+                    Notification::send(
+                        $admins,
+                        new StockFaibleNotification(
+                            $article,
+                            $stockRestant
+                        )
+                    );
+                }
             }
+
+            Notification::send(
+                User::query()
+                    ->where(
+                        'salon_id',
+                        $paiement->salon_id
+                    )
+                    ->where('role', 'admin')
+                    ->get(),
+                new NouvelleCommandeNotification(
+                    $commande
+                )
+            );
         });
 
-        return response()->json(['success' => true]);
+        return response()->json([
+            'success' => true,
+        ]);
+    }
+
+    private function money(
+        string|int|float|null $amount
+    ): string {
+        return bcadd(
+            (string) ($amount ?? 0),
+            '0',
+            2
+        );
     }
 
     public function store(StorePaymentRequest $request)
