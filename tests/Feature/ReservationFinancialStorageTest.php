@@ -284,7 +284,7 @@ class ReservationFinancialStorageTest extends TestCase
             'status' => 'pending',
             'notes' => 'Financial storage',
             'total_price' => $service->price,
-            'deposit_required_amount' => 0,
+            'deposit_required_amount' => 1000,
             'deposit_paid_amount' => 0,
         ]);
 

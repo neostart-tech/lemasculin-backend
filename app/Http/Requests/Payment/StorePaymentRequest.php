@@ -49,6 +49,7 @@ class StorePaymentRequest extends FormRequest
             'amount' => [
                 'required',
                 'numeric',
+                'decimal:0,2',
                 'min:0.01',
             ],
             'purpose' => [
@@ -58,7 +59,6 @@ class StorePaymentRequest extends FormRequest
                     'full',
                     'deposit',
                     'balance',
-                    'refund',
                 ]),
             ],
             'payment_method' => [
