@@ -32,7 +32,16 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/auth/logout', 'App\Http\Controllers\Auth\AuthController@logout');
     
     // Espace Client
-    Route::get('/client/reservations', 'App\Http\Controllers\ClientDashboardController@reservations');
+    Route::middleware('checkrole:client')->group(function () {
+        Route::get(
+            '/client/reservations',
+            'App\\Http\\Controllers\\ClientDashboardController@reservations'
+        );
+        Route::post(
+            '/client/reservations/{reservation}/reschedule',
+            'App\\Http\\Controllers\\ClientDashboardController@reschedule'
+        );
+    });
 
     // Admin/Manager only
     Route::middleware('checkrole:admin,manager')->group(function () {
@@ -106,6 +115,10 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post(
             '/reservations/{reservation}/traiter',
             'App\Http\Controllers\ReservationController@updateStatus'
+        );
+        Route::post(
+            '/reservations/{reservation}/reschedule',
+            'App\Http\Controllers\ReservationController@reschedule'
         );
     });
     

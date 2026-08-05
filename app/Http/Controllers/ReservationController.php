@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\Reservation\RescheduleReservationRequest;
 use App\Http\Requests\Reservation\StoreReservationRequest;
 use App\Http\Requests\Reservation\UpdateStatusRequest;
 use App\Models\Client;
@@ -10,13 +11,15 @@ use App\Models\Reservation;
 use App\Models\Service;
 use App\Services\CurrentSalon;
 use App\Services\ReservationDepositService;
+use App\Services\ReservationRescheduleService;
 use Illuminate\Http\Request;
 
 class ReservationController extends Controller
 {
     public function __construct(
         private readonly CurrentSalon $currentSalon,
-        private readonly ReservationDepositService $deposits
+        private readonly ReservationDepositService $deposits,
+        private readonly ReservationRescheduleService $reschedules
     ) {
     }
 
@@ -104,6 +107,30 @@ class ReservationController extends Controller
         );
 
         return response()->json($reservationModel);
+    }
+
+    public function reschedule(
+        RescheduleReservationRequest $request,
+        int $reservation
+    ) {
+        $salon = $this->currentSalon->forRequest($request);
+
+        $reservationModel = Reservation::query()
+            ->where('salon_id', $salon->id)
+            ->findOrFail($reservation);
+
+        $result = $this->reschedules
+            ->rescheduleForAdministration(
+                $salon,
+                $reservationModel,
+                $request->user(),
+                $request->validated()
+            );
+
+        return response()->json([
+            'message' => 'Réservation déplacée avec succès.',
+            ...$result,
+        ]);
     }
 
     public function destroy(

@@ -26,7 +26,8 @@ class EmployeeAvailabilityService
     public function availableEmployees(
         Salon $salon,
         Service $service,
-        CarbonInterface|string $startsAt
+        CarbonInterface|string $startsAt,
+        ?int $excludeReservationId = null
     ): Collection {
         $this->assertServiceBelongsToSalon($salon, $service);
 
@@ -74,6 +75,18 @@ class EmployeeAvailabilityService
                 'reservations.status',
                 self::NON_BLOCKING_RESERVATION_STATUSES
             )
+            ->when(
+                $excludeReservationId !== null,
+                function ($query) use (
+                    $excludeReservationId
+                ): void {
+                    $query->where(
+                        'reservations.id',
+                        '!=',
+                        $excludeReservationId
+                    );
+                }
+            )
             ->where('reservations.scheduled_at', '<', $databaseEnd)
             ->whereRaw(
                 'DATE_ADD(
@@ -104,7 +117,8 @@ class EmployeeAvailabilityService
         Salon $salon,
         Service $service,
         CarbonInterface|string $startsAt,
-        ?int $requestedEmployeeId = null
+        ?int $requestedEmployeeId = null,
+        ?int $excludeReservationId = null
     ): ?Employee {
         if (DB::transactionLevel() === 0) {
             throw new LogicException(
@@ -147,7 +161,8 @@ class EmployeeAvailabilityService
         $availableEmployees = $this->availableEmployees(
             $salon,
             $service,
-            $startsAt
+            $startsAt,
+            $excludeReservationId
         );
 
         if ($requestedEmployeeId !== null) {
