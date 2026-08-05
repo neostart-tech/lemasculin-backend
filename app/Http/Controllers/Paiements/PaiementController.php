@@ -8,7 +8,7 @@ use App\Http\Resources\PaiementResource;
 use App\Models\Payment;
 use App\Models\Order;
 use App\Notifications\CommandeTermineeNotification;
-use Illuminate\Support\Facades\DB;
+use App\Services\OrderPaymentSettlementService;
 use Illuminate\Support\Facades\Notification;
 use App\Models\User;
 use App\Notifications\NouvelleCommandeNotification;
@@ -28,7 +28,8 @@ class PaiementController extends Controller
     public function __construct(
         private readonly CurrentSalon $currentSalon,
         private readonly PaymentService $paymentService,
-        private readonly PaymentSettlementService $settlementService
+        private readonly PaymentSettlementService $settlementService,
+        private readonly OrderPaymentSettlementService $orderSettlementService
     ) {
     }
 
@@ -129,107 +130,82 @@ class PaiementController extends Controller
             ]);
         }
 
-        if ($paiement->status === 'paid') {
+        if ($validated['state'] !== 'Paid') {
+            if ($paiement->status !== 'paid') {
+                $this->settlementService->markFailed(
+                    $paiement
+                );
+            }
+
             return response()->json([
                 'success' => true,
             ]);
         }
 
-        DB::transaction(function () use (
-            $validated,
-            $paiement
-        ): void {
-            if ($validated['state'] !== 'Paid') {
-                $paiement->update([
-                    'status' => 'failed',
-                    'paid_at' => null,
-                ]);
+        $result = $this->orderSettlementService
+            ->markPaid($paiement);
 
-                return;
-            }
-
-            $paiement->update([
-                'status' => 'paid',
-                'paid_at' => now(),
-            ]);
-
-            $commande = $paiement->order;
-
-            if (!$commande) {
-                return;
-            }
-
-            $commande->update(['status' => 'paid']);
-
-            $commande->user->notify(
-                new CommandeTermineeNotification(
-                    $commande
-                )
+        if ($result['newly_settled']) {
+            $this->sendOrderNotifications(
+                $result['order'],
+                (int) $paiement->salon_id,
+                $result['stock_alerts']
             );
-
-            foreach ($commande->items as $item) {
-                $article = $item->stockItem;
-
-                if (
-                    $article->current_stock
-                    < $item->quantity
-                ) {
-                    throw new \Exception(
-                        "Stock insuffisant pour l'article "
-                        .$article->name
-                    );
-                }
-
-                $article->decrement(
-                    'current_stock',
-                    $item->quantity
-                );
-
-                $stockRestant = $article->current_stock;
-
-                $admins = User::query()
-                    ->where(
-                        'salon_id',
-                        $paiement->salon_id
-                    )
-                    ->where('role', 'admin')
-                    ->get();
-
-                if ($stockRestant === 0) {
-                    Notification::send(
-                        $admins,
-                        new StockEpuiseNotification(
-                            $article
-                        )
-                    );
-                } elseif ($stockRestant <= 3) {
-                    Notification::send(
-                        $admins,
-                        new StockFaibleNotification(
-                            $article,
-                            $stockRestant
-                        )
-                    );
-                }
-            }
-
-            Notification::send(
-                User::query()
-                    ->where(
-                        'salon_id',
-                        $paiement->salon_id
-                    )
-                    ->where('role', 'admin')
-                    ->get(),
-                new NouvelleCommandeNotification(
-                    $commande
-                )
-            );
-        });
+        }
 
         return response()->json([
             'success' => true,
         ]);
+    }
+
+    /**
+     * @param array<int, array{
+     *     level: string,
+     *     item: \App\Models\StockItem
+     * }> $stockAlerts
+     */
+    private function sendOrderNotifications(
+        Order $order,
+        int $salonId,
+        array $stockAlerts
+    ): void {
+        $order->loadMissing('user');
+
+        if ($order->user) {
+            $order->user->notify(
+                new CommandeTermineeNotification()
+            );
+        }
+
+        $admins = User::query()
+            ->where('salon_id', $salonId)
+            ->where('role', 'admin')
+            ->get();
+
+        foreach ($stockAlerts as $alert) {
+            if ($alert['level'] === 'empty') {
+                Notification::send(
+                    $admins,
+                    new StockEpuiseNotification(
+                        $alert['item']
+                    )
+                );
+
+                continue;
+            }
+
+            Notification::send(
+                $admins,
+                new StockFaibleNotification(
+                    $alert['item']
+                )
+            );
+        }
+
+        Notification::send(
+            $admins,
+            new NouvelleCommandeNotification()
+        );
     }
 
     private function money(
