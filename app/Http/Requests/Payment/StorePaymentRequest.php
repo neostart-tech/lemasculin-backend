@@ -24,13 +24,25 @@ class StorePaymentRequest extends FormRequest
                     ->where('salon_id', $salonId),
             ],
             'reservation_id' => [
+                'required_without:order_id',
+                Rule::prohibitedIf(
+                    fn (): bool => $this->filled('order_id')
+                ),
                 'nullable',
                 'integer',
                 Rule::exists('reservations', 'id')
                     ->where('salon_id', $salonId),
             ],
             'order_id' => [
+                'required_without:reservation_id',
+                Rule::prohibitedIf(
+                    fn (): bool => $this->filled(
+                        'reservation_id'
+                    )
+                ),
                 'nullable',
+                'string',
+                'uuid',
                 Rule::exists('orders', 'id')
                     ->where('salon_id', $salonId),
             ],
@@ -55,19 +67,13 @@ class StorePaymentRequest extends FormRequest
                 'max:50',
             ],
             'status' => [
-                'sometimes',
-                'string',
-                Rule::in([
-                    'paid',
-                    'pending',
-                    'failed',
-                    'refunded',
-                ]),
+                'prohibited',
             ],
             'transaction_id' => [
                 'nullable',
                 'string',
                 'max:255',
+                Rule::unique('payments', 'transaction_id'),
             ],
             'details' => [
                 'nullable',

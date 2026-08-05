@@ -11,14 +11,16 @@ class PaiementResource extends JsonResource
     {
         return [
             'id' => $this->id,
-            'commande_id' => $this->commande_id,
+            'commande_id' => $this->order_id,
             'reservation_id' => $this->reservation_id,
-            'moyen_paiement' => $this->moyen_paiement,
-            'reference_transaction' => $this->reference_transaction,
-            'montant' => $this->montant,
-            'statut' => $this->statut,
+            'moyen_paiement' => $this->payment_method,
+            'reference_transaction' => $this->transaction_id,
+            'montant' => $this->amount,
+            'statut' => $this->status,
             'created_at' => $this->created_at,
-            'commande' => new CommandeResource($this->whenLoaded('commande')),
+            'commande' => new CommandeResource(
+                $this->whenLoaded('order')
+            ),
         ];
     }
 }

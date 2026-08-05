@@ -20,13 +20,35 @@ class PaymentService
             $salon,
             $data
         ): Payment {
+            $hasReservation = !empty(
+                $data['reservation_id'] ?? null
+            );
+
+            $hasOrder = !empty(
+                $data['order_id'] ?? null
+            );
+
+            if ($hasReservation === $hasOrder) {
+                $field = $hasOrder
+                    ? 'order_id'
+                    : 'reservation_id';
+
+                throw ValidationException::withMessages([
+                    $field => (
+                        'Le paiement doit cibler exactement '
+                        .'une réservation ou une commande.'
+                    ),
+                ]);
+            }
+
             $client = Client::query()
                 ->where('salon_id', $salon->id)
                 ->findOrFail($data['client_id']);
 
             $reservation = null;
+            $order = null;
 
-            if (!empty($data['reservation_id'])) {
+            if ($hasReservation) {
                 $reservation = Reservation::query()
                     ->where('salon_id', $salon->id)
                     ->lockForUpdate()
@@ -45,29 +67,28 @@ class PaymentService
                 }
             }
 
-            if (!empty($data['order_id'])) {
-                Order::query()
+            if ($hasOrder) {
+                $order = Order::query()
                     ->where('salon_id', $salon->id)
+                    ->lockForUpdate()
                     ->findOrFail($data['order_id']);
             }
-
-            $status = $data['status'] ?? 'paid';
 
             return Payment::query()->create([
                 'salon_id' => $salon->id,
                 'client_id' => $client->id,
                 'reservation_id' => $reservation?->id,
-                'order_id' => $data['order_id'] ?? null,
+                'order_id' => $order?->id,
                 'amount' => $data['amount'],
                 'purpose' => $data['purpose'] ?? 'full',
                 'payment_method' => $data['payment_method'],
-                'status' => $status,
-                'paid_at' => $status === 'paid' ? now() : null,
+                'status' => 'pending',
+                'paid_at' => null,
                 'transaction_id' => (
                     $data['transaction_id'] ?? null
                 ),
                 'details' => $data['details'] ?? [],
             ]);
-        });
+        }, 3);
     }
 }

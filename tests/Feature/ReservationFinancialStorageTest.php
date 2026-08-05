@@ -217,7 +217,8 @@ class ReservationFinancialStorageTest extends TestCase
             'salon_id' => $salon->id,
             'reservation_id' => $reservation->id,
             'purpose' => 'deposit',
-            'status' => 'paid',
+            'status' => 'pending',
+            'paid_at' => null,
         ]);
     }
 
