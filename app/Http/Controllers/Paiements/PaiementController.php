@@ -110,9 +110,8 @@ class PaiementController extends Controller
         }
 
         /*
-         * Les réservations utilisent immédiatement le service
-         * transactionnel. Le flux de commande et de stock est
-         * conservé provisoirement jusqu'à son durcissement dédié.
+         * Les réservations et les commandes utilisent des services
+         * transactionnels distincts adaptés à leurs règles métier.
          */
         if ($paiement->order_id === null) {
             if ($validated['state'] === 'Paid') {

@@ -4,34 +4,44 @@ namespace App\Http\Controllers\commandes;
 
 use App\Http\Controllers\Controller;
 use App\Http\Resources\CommandeResource;
+use App\Models\Client;
+use App\Models\Order;
 use App\Notifications\CommandeTraiteeNotification;
 use App\Services\CashPayService;
+use App\Services\OrderCreationService;
 use Illuminate\Http\Request;
-use App\Models\Order;
-use App\Models\OrderItem;
-use App\Models\StockItem;
-use App\Models\Payment;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
-
+use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+use Throwable;
 
 class CommandeController extends Controller
 {
+    public function __construct(
+        private readonly CashPayService $cashPayService,
+        private readonly OrderCreationService $orderCreationService
+    ) {
+    }
+
     /**
-     * Liste des commandes de l'utilisateur connecté
+     * Liste des commandes de l'utilisateur connecté.
      */
-    public function index()
+    public function index(Request $request)
     {
-        $user = auth()->user();
+        $user = $request->user();
+
         if (!$user) {
-            return response()->json(['error' => 'Unauthorized'], 401);
+            return response()->json([
+                'error' => 'Unauthorized',
+            ], 401);
         }
 
         $commandes = Order::with([
             'items.stockItem',
-            'payments'
+            'payments',
         ])
             ->where('user_id', $user->id)
+            ->where('salon_id', $user->salon_id)
             ->latest()
             ->get();
 
@@ -39,156 +49,209 @@ class CommandeController extends Controller
     }
 
     /**
-     * Liste de toutes les commandes (admin)
+     * Liste de toutes les commandes du salon.
      */
-    public function allOrders()
+    public function allOrders(Request $request)
     {
+        $user = $request->user();
+
         $commandes = Order::with([
             'items.stockItem',
             'payments',
-            'user'
+            'user',
         ])
-            ->where('salon_id', auth()->user()->salon_id)
+            ->where('salon_id', $user->salon_id)
             ->latest()
             ->get();
+
         return CommandeResource::collection($commandes);
     }
 
     /**
-     * Détail d'une commande
+     * Détail d'une commande de l'utilisateur connecté.
      */
-    public function show(string $id)
+    public function show(Request $request, string $id)
     {
+        $user = $request->user();
+
         $commande = Order::with([
             'items.stockItem',
-            'payments'
+            'payments',
         ])
-            ->where('user_id', auth()->id())
-            ->where('salon_id', auth()->user()->salon_id)
+            ->where('user_id', $user->id)
+            ->where('salon_id', $user->salon_id)
             ->findOrFail($id);
 
         return new CommandeResource($commande);
     }
 
-
     public function store(Request $request)
     {
-        $request->validate([
-            'phone' => 'required|string',
-            'gateway_id' => 'required|integer',
-            'articles' => 'required|array|min:1',
-            'articles.*.article_id' => 'required|integer|exists:stock_items,id',
-            'articles.*.quantite' => 'required|integer|min:1',
+        $user = $request->user();
+        $salonId = (int) $user->salon_id;
+
+        $validated = $request->validate([
+            'phone' => [
+                'required',
+                'string',
+                'max:40',
+            ],
+            'gateway_id' => [
+                'required',
+                'integer',
+            ],
+            'articles' => [
+                'required',
+                'array',
+                'min:1',
+            ],
+            'articles.*.article_id' => [
+                'required',
+                'integer',
+                Rule::exists('stock_items', 'id')
+                    ->where(
+                        fn ($query) => $query
+                            ->where('salon_id', $salonId)
+                    ),
+            ],
+            'articles.*.quantite' => [
+                'required',
+                'integer',
+                'min:1',
+            ],
         ]);
 
-        $paymentUrl = null;
+        $client = Client::query()
+            ->where('salon_id', $salonId)
+            ->where('user_id', $user->id)
+            ->first();
 
-        DB::transaction(function () use ($request, &$paymentUrl) {
-
-            // Calcul total
-            $total = 0;
-            $lignes = [];
-
-            foreach ($request->articles as $item) {
-                $article = StockItem::query()
-                    ->where('salon_id', auth()->user()->salon_id)
-                    ->lockForUpdate()
-                    ->findOrFail($item['article_id']);
-
-                if ($article->current_stock < $item['quantite']) {
-                    throw new \Exception("Stock insuffisant pour " . $article->name);
-                }
-
-                $prix = $article->unit_price;
-                $total += $prix * $item['quantite'];
-
-                $lignes[] = [
-                    'article' => $article,
-                    'quantite' => $item['quantite'],
-                    'prix' => $prix,
-                ];
-            }
-
-            // Création commande
-            $commande = Order::create([
-                'salon_id' => auth()->user()->salon_id,
-                'id' => \Illuminate\Support\Str::uuid(),
-                'reference' => 'CMD-' . time(),
-                'total_price' => $total,
-                'status' => 'pending',
-                'user_id' => auth()->id(),
+        if (!$client) {
+            throw ValidationException::withMessages([
+                'client' => (
+                    'Aucun profil client lié à cet utilisateur.'
+                ),
             ]);
+        }
 
-            // Détails de commande
-            foreach ($lignes as $ligne) {
+        $created = $this->orderCreationService
+            ->createPendingOrder(
+                $user,
+                $client,
+                $validated['articles'],
+                (int) $validated['gateway_id']
+            );
 
-                OrderItem::create([
-                    'id' => \Illuminate\Support\Str::uuid(),
-                    'order_id' => $commande->id,
-                    'stock_item_id' => $ligne['article']->id,
-                    'quantity' => $ligne['quantite'],
-                    'unit_price' => $ligne['prix'],
-                ]);
-            }
-
-
-            // Paiement (PENDING)
-            $paiement = Payment::create([
-                'salon_id' => auth()->user()->salon_id,
-                'order_id' => $commande->id,
-                'moyen_paiement' => $request->gateway_id,
-                'transaction_id' => 'TMP-' . uniqid(),
-                'amount' => $total,
-                'status' => 'pending',
-                'client_id' => auth()->id(), // temporaire, à ajuster si besoin
-                'payment_method' => 'Semoa',
-            ]);
-
-            // Appel Semoa POS
-            try {
-                $cashpay = app(CashPayService::class);
-
-                $result = $cashpay->createOrder(
-                    (int) $total,
-                    $request->phone,
-                    (int) $request->gateway_id
+        try {
+            $providerResult = $this->cashPayService
+                ->createOrder(
+                    $created['provider_amount'],
+                    $validated['phone'],
+                    (int) $validated['gateway_id']
                 );
-            } catch (\Throwable $e) {
-                logger()->error('Erreur Semoa', [
-                    'message' => $e->getMessage()
-                ]);
+        } catch (Throwable $exception) {
+            $this->orderCreationService
+                ->markInitializationFailed(
+                    $created['order'],
+                    $created['payment']
+                );
 
-                throw new \Exception("Erreur lors de l'initialisation du paiement : " . $e->getMessage());
-            }
+            Log::warning(
+                'CashPay order initialization failed.',
+                [
+                    'exception' => $exception::class,
+                ]
+            );
 
-            // Mise à jour ref Semoa
-            $paiement->update([
-                'transaction_id' => $result['order_reference']
-            ]);
+            return response()->json([
+                'error' => (
+                    'Initialisation du paiement impossible.'
+                ),
+            ], 502);
+        }
 
-            $paymentUrl = $result['bill_url'];
-        });
+        if (!$this->isValidProviderResult($providerResult)) {
+            $this->orderCreationService
+                ->markInitializationFailed(
+                    $created['order'],
+                    $created['payment']
+                );
+
+            return response()->json([
+                'error' => (
+                    'Réponse du prestataire de paiement invalide.'
+                ),
+            ], 502);
+        }
+
+        try {
+            $this->orderCreationService
+                ->attachProviderReference(
+                    $created['payment'],
+                    $providerResult['order_reference']
+                );
+        } catch (Throwable $exception) {
+            $this->orderCreationService
+                ->markInitializationFailed(
+                    $created['order'],
+                    $created['payment']
+                );
+
+            Log::warning(
+                'CashPay reference persistence failed.',
+                [
+                    'exception' => $exception::class,
+                ]
+            );
+
+            return response()->json([
+                'error' => (
+                    'Initialisation du paiement impossible.'
+                ),
+            ], 502);
+        }
 
         return response()->json([
             'success' => true,
-            'payment_url' => $paymentUrl,
+            'payment_url' => $providerResult['bill_url'],
         ], 201);
     }
 
-    public function traiterCommande(Order $commande)
-    {
-        abort_unless((int) $commande->salon_id === (int) auth()->user()->salon_id, 404);
+    public function traiterCommande(
+        Request $request,
+        Order $commande
+    ) {
+        abort_unless(
+            (int) $commande->salon_id
+                === (int) $request->user()->salon_id,
+            404
+        );
 
         $commande->update([
-            'status' => 'traite'
+            'status' => 'traite',
         ]);
 
-        // Envoyer notification à l'utilisateur
-        $commande->user->notify(new CommandeTraiteeNotification($commande));
+        $commande->user->notify(
+            new CommandeTraiteeNotification($commande)
+        );
 
         return response()->json([
             'message' => 'Commande traitee avec succès',
-            'data' => $commande
+            'data' => $commande,
         ]);
+    }
+
+    private function isValidProviderResult(
+        mixed $result
+    ): bool {
+        return is_array($result)
+            && isset(
+                $result['order_reference'],
+                $result['bill_url']
+            )
+            && is_string($result['order_reference'])
+            && trim($result['order_reference']) !== ''
+            && is_string($result['bill_url'])
+            && trim($result['bill_url']) !== '';
     }
 }

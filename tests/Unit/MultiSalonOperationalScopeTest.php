@@ -39,8 +39,37 @@ class MultiSalonOperationalScopeTest extends TestCase
 
     public function test_order_creation_assigns_authenticated_salon(): void
     {
-        $content = file_get_contents($this->projectPath('app/Http/Controllers/commandes/CommandeController.php'));
-        $this->assertStringContainsString("'salon_id' => auth()->user()->salon_id", $content);
+        $controller = file_get_contents(
+            $this->projectPath(
+                'app/Http/Controllers/commandes/CommandeController.php'
+            )
+        );
+
+        $service = file_get_contents(
+            $this->projectPath(
+                'app/Services/OrderCreationService.php'
+            )
+        );
+
+        $this->assertStringContainsString(
+            '$user = $request->user();',
+            $controller
+        );
+
+        $this->assertStringContainsString(
+            '->createPendingOrder(',
+            $controller
+        );
+
+        $this->assertStringContainsString(
+            '$salonId = (int) $user->salon_id;',
+            $service
+        );
+
+        $this->assertStringContainsString(
+            "'salon_id' => \$salonId",
+            $service
+        );
     }
 
     public function test_operational_api_routes_remain_available(): void
