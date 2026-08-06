@@ -10,9 +10,12 @@ use Illuminate\Support\Facades\Route;
 */
 
 // Public routes
-Route::post('/auth/login', 'App\Http\Controllers\Auth\AuthController@login');
-Route::post('/auth/forgot-password', 'App\Http\Controllers\Auth\AuthController@forgotPassword');
-Route::post('/auth/reset-password', 'App\Http\Controllers\Auth\AuthController@resetPassword');
+Route::post('/auth/login', 'App\Http\Controllers\Auth\AuthController@login')
+    ->middleware('throttle:auth-login');
+Route::post('/auth/forgot-password', 'App\Http\Controllers\Auth\AuthController@forgotPassword')
+    ->middleware('throttle:auth-recovery');
+Route::post('/auth/reset-password', 'App\Http\Controllers\Auth\AuthController@resetPassword')
+    ->middleware('throttle:auth-recovery');
 
 // Semoa Callback (Public)
 Route::post('/paiements/callback', 'App\Http\Controllers\Paiements\PaiementController@callback');

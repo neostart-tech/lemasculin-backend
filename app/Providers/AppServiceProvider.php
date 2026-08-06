@@ -2,27 +2,67 @@
 
 namespace App\Providers;
 
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
 {
-    /**
-     * Register any application services.
-     */
     public function register(): void
     {
-        // Un contexte isolé par requête, partagé par les contrôleurs et services.
-        $this->app->scoped(\App\Services\CurrentSalon::class, function () {
-            return new \App\Services\CurrentSalon();
-        });
+        $this->app->scoped(
+            \App\Services\CurrentSalon::class,
+            function () {
+                return new \App\Services\CurrentSalon();
+            }
+        );
     }
 
-    /**
-     * Bootstrap any application services.
-     */
     public function boot(): void
     {
         Schema::defaultStringLength(191);
+
+        RateLimiter::for(
+            'auth-login',
+            function (Request $request): Limit {
+                return Limit::perMinute(5)->by(
+                    $this->authenticationKey($request)
+                );
+            }
+        );
+
+        RateLimiter::for(
+            'auth-recovery',
+            function (Request $request): Limit {
+                return Limit::perMinute(5)->by(
+                    $this->authenticationKey($request)
+                );
+            }
+        );
+    }
+
+    private function authenticationKey(
+        Request $request
+    ): string {
+        $header = (string) config(
+            'salons.header',
+            'X-Salon-Slug'
+        );
+
+        $salon = mb_strtolower(
+            trim((string) $request->header($header))
+        );
+
+        $identifier = mb_strtolower(
+            trim((string) $request->input('email'))
+        );
+
+        return implode('|', [
+            $salon !== '' ? $salon : 'default',
+            $identifier !== '' ? $identifier : 'anonymous',
+            (string) $request->ip(),
+        ]);
     }
 }

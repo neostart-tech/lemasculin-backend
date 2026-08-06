@@ -3,140 +3,265 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
+use App\Models\Client;
 use App\Models\User;
 use App\Services\CurrentSalon;
+use App\Support\PhoneNormalizer;
+use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
-    public function __construct(private readonly CurrentSalon $currentSalon)
-    {
+    public function __construct(
+        private readonly CurrentSalon $currentSalon
+    ) {
     }
+
     /**
-     * Authenticate a user and return a token.
+     * Authenticate a user and return a Sanctum token.
+     *
+     * The historical "email" request key is preserved for frontend
+     * compatibility. It may contain either an email address or a phone number.
      */
     public function login(Request $request)
     {
-        $request->validate([
-            'email' => 'required',
-            'password' => 'required',
-            'device_name' => 'required'
+        $validated = $request->validate([
+            'email' => ['required', 'string', 'max:255'],
+            'password' => ['required', 'string'],
+            'device_name' => ['required', 'string', 'max:255'],
         ]);
 
-        $salon = $this->currentSalon->get();
-        $login = $request->email;
-        $user = null;
+        $salon = $this->currentSalon->forRequest($request);
+        $identifier = trim($validated['email']);
 
-        if (filter_var($login, FILTER_VALIDATE_EMAIL)) {
-            $user = User::where('salon_id', $salon->id)->where('email', $login)->first();
-        } else {
-            // C'est potentiellement un téléphone, cherchons le client
-            $client = \App\Models\Client::where('salon_id', $salon->id)->where('phone', $login)->first();
-            
-            if ($client && $client->user_id) {
-                $user = User::find($client->user_id);
-            } else if ($client && !$client->user_id) {
-                // Création à la volée de l'utilisateur
-                $user = User::create([
-                    'salon_id' => $salon->id,
-                    'name' => $client->first_name . ' ' . $client->last_name,
-                    'email' => $client->email ?? ($login . '@lemasculin.tg'),
-                    'password' => Hash::make($login),
-                    'role' => 'client'
-                ]);
-                $client->user_id = $user->id;
-                $client->save();
-            } else {
-                $user = User::where('salon_id', $salon->id)->where('email', $login)->first();
-            }
-        }
+        $user = filter_var($identifier, FILTER_VALIDATE_EMAIL)
+            ? $this->userByEmail($salon->id, $identifier)
+            : $this->userByClientPhone($salon->id, $identifier);
 
-        if (!$user || !Hash::check($request->password, $user->password)) {
+        if (
+            !$user
+            || !$user->active
+            || !Hash::check($validated['password'], $user->password)
+        ) {
             throw ValidationException::withMessages([
                 'email' => ['Identifiants incorrects.'],
             ]);
         }
 
         return response()->json([
-            'token' => $user->createToken($request->device_name)->plainTextToken,
-            'user' => $user
+            'token' => $user
+                ->createToken($validated['device_name'])
+                ->plainTextToken,
+            'user' => $user,
+        ]);
+    }
+
+    public function me(Request $request)
+    {
+        return response()->json($request->user());
+    }
+
+    public function logout(Request $request)
+    {
+        $request->user()
+            ?->currentAccessToken()
+            ?->delete();
+
+        return response()->json([
+            'message' => 'Déconnexion réussie.',
         ]);
     }
 
     /**
-     * Terminate the user's session.
-     */
-    public function logout(Request $request)
-    {
-        $request->user()->currentAccessToken()->delete();
-        return response()->json(['message' => 'Token deleted successfully.']);
-    }
-
-    /**
-     * Get the currently authenticated user with their profile.
-     */
-    public function me(Request $request)
-    {
-        return response()->json($request->user()->load('employee'));
-    }
-
-    /**
-     * Send password reset link
+     * Prepare a password reset without exposing whether the account exists.
+     *
+     * Delivery of the reset secret will be connected to the notification
+     * outbox in the next authentication phase. The secret is deliberately
+     * absent from both the response and application logs.
      */
     public function forgotPassword(Request $request)
     {
-        $request->validate(['email' => 'required|email']);
-        $salon = $this->currentSalon->get();
-        $user = User::where('salon_id', $salon->id)->where('email', $request->email)->first();
-        
-        if (!$user) {
-            return response()->json(['message' => 'Lien envoyé si le compte existe.']);
+        $validated = $request->validate([
+            'email' => ['required', 'email', 'max:255'],
+        ]);
+
+        $salon = $this->currentSalon->forRequest($request);
+        $email = mb_strtolower(trim($validated['email']));
+
+        $user = $this->userByEmail($salon->id, $email);
+
+        if ($user) {
+            $plainToken = Str::random(64);
+
+            DB::table('password_reset_tokens')->updateOrInsert(
+                [
+                    'salon_id' => $salon->id,
+                    'email' => $email,
+                ],
+                [
+                    'token' => Hash::make($plainToken),
+                    'created_at' => now(),
+                ]
+            );
+
+            /*
+             * The plain token intentionally remains only in memory.
+             * A later outbox implementation will deliver it through an
+             * approved WhatsApp/SMS provider after the database operation.
+             */
         }
-        
-        $token = \Illuminate\Support\Str::random(60);
-        \Illuminate\Support\Facades\DB::table('password_reset_tokens')->updateOrInsert(
-            ['email' => $user->email],
-            ['token' => \Illuminate\Support\Facades\Hash::make($token), 'created_at' => now()]
-        );
-        
-        $link = "http://localhost:3000/reinitialiser-mot-de-passe?token={$token}&email=" . urlencode($user->email);
-        
-        // Log pour le mode développement sans serveur mail
-        \Illuminate\Support\Facades\Log::info("LIEN DE REINITIALISATION LE MASCULIN: " . $link);
-        
+
         return response()->json([
-            'message' => 'Lien de réinitialisation envoyé avec succès.',
-            'test_link' => $link // Seulement pour l'environnement local
+            'message' => (
+                'Si un compte correspond à cette adresse, '
+                .'des instructions ont été envoyées.'
+            ),
         ]);
     }
 
     /**
-     * Reset password
+     * Reset a password with tenant scoping, expiry and one-time consumption.
      */
     public function resetPassword(Request $request)
     {
-        $request->validate([
-            'email' => 'required|email',
-            'token' => 'required',
-            'password' => 'required|min:4'
+        $validated = $request->validate([
+            'email' => ['required', 'email', 'max:255'],
+            'token' => ['required', 'string'],
+            'password' => [
+                'required',
+                'string',
+                'min:8',
+                'confirmed',
+            ],
         ]);
 
-        $record = \Illuminate\Support\Facades\DB::table('password_reset_tokens')->where('email', $request->email)->first();
-        
-        if (!$record || !\Illuminate\Support\Facades\Hash::check($request->token, $record->token)) {
-            return response()->json(['message' => 'Lien expiré ou invalide.'], 400);
-        }
+        $salon = $this->currentSalon->forRequest($request);
+        $email = mb_strtolower(trim($validated['email']));
 
-        $user = User::where('email', $request->email)->first();
-        if ($user) {
-            $user->password = \Illuminate\Support\Facades\Hash::make($request->password);
+        return DB::transaction(function () use (
+            $salon,
+            $email,
+            $validated
+        ) {
+            $record = DB::table('password_reset_tokens')
+                ->where('salon_id', $salon->id)
+                ->where('email', $email)
+                ->lockForUpdate()
+                ->first();
+
+            $expiryMinutes = (int) config(
+                'auth.passwords.users.expire',
+                60
+            );
+
+            $expired = !$record
+                || !$record->created_at
+                || Carbon::parse($record->created_at)
+                    ->addMinutes($expiryMinutes)
+                    ->isPast();
+
+            if (
+                $expired
+                || !Hash::check(
+                    $validated['token'],
+                    (string) ($record->token ?? '')
+                )
+            ) {
+                return response()->json([
+                    'message' => 'Lien expiré ou invalide.',
+                ], 400);
+            }
+
+            $user = User::query()
+                ->where('salon_id', $salon->id)
+                ->whereRaw('LOWER(email) = ?', [$email])
+                ->lockForUpdate()
+                ->first();
+
+            if (!$user) {
+                DB::table('password_reset_tokens')
+                    ->where('salon_id', $salon->id)
+                    ->where('email', $email)
+                    ->delete();
+
+                return response()->json([
+                    'message' => 'Lien expiré ou invalide.',
+                ], 400);
+            }
+
+            $user->password = Hash::make(
+                $validated['password']
+            );
             $user->save();
+
+            /*
+             * A password change invalidates every existing device session.
+             */
+            $user->tokens()->delete();
+
+            DB::table('password_reset_tokens')
+                ->where('salon_id', $salon->id)
+                ->where('email', $email)
+                ->delete();
+
+            return response()->json([
+                'message' => (
+                    'Mot de passe mis à jour avec succès !'
+                ),
+            ]);
+        });
+    }
+
+    private function userByEmail(
+        int $salonId,
+        string $email
+    ): ?User {
+        return User::query()
+            ->where('salon_id', $salonId)
+            ->whereRaw(
+                'LOWER(email) = ?',
+                [mb_strtolower(trim($email))]
+            )
+            ->first();
+    }
+
+    private function userByClientPhone(
+        int $salonId,
+        string $phone
+    ): ?User {
+        $normalizedPhone = PhoneNormalizer::normalize($phone);
+
+        if ($normalizedPhone === '') {
+            return null;
         }
 
-        \Illuminate\Support\Facades\DB::table('password_reset_tokens')->where('email', $request->email)->delete();
+        /*
+         * This compatibility lookup is intentionally scoped to one salon.
+         * A dedicated users.phone_normalized column will replace the
+         * collection scan in the next phase.
+         */
+        $client = Client::query()
+            ->where('salon_id', $salonId)
+            ->whereNotNull('user_id')
+            ->get(['user_id', 'phone'])
+            ->first(
+                static fn (Client $candidate): bool =>
+                    PhoneNormalizer::normalize(
+                        $candidate->phone
+                    ) === $normalizedPhone
+            );
 
-        return response()->json(['message' => 'Mot de passe mis à jour avec succès !']);
+        if (!$client) {
+            return null;
+        }
+
+        return User::query()
+            ->where('salon_id', $salonId)
+            ->whereKey($client->user_id)
+            ->first();
     }
 }
