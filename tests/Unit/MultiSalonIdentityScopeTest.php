@@ -55,17 +55,37 @@ class MultiSalonIdentityScopeTest extends TestCase
     public function test_public_client_lookup_is_scoped_by_salon(): void
     {
         $controller = file_get_contents(
-            $this->projectPath('app/Http/Controllers/PublicReservationController.php')
+            $this->projectPath(
+                'app/Http/Controllers/'
+                .'PublicReservationController.php'
+            )
+        );
+
+        $bookingService = file_get_contents(
+            $this->projectPath(
+                'app/Services/'
+                .'PublicReservationBookingService.php'
+            )
+        );
+
+        $this->assertStringContainsString(
+            'PublicReservationBookingService',
+            $controller
+        );
+
+        $this->assertStringContainsString(
+            'Client::query()->firstOrCreate',
+            $bookingService
         );
 
         $this->assertStringContainsString(
             "'salon_id' => \$salon->id",
-            $controller
+            $bookingService
         );
 
         $this->assertStringContainsString(
-            "'phone' => \$request->tel",
-            $controller
+            "'phone' => \$data['tel']",
+            $bookingService
         );
     }
 

@@ -12,12 +12,16 @@ class CommandeResource extends JsonResource
         return [
             'id' => $this->id,
             'reference' => $this->reference,
-            'prix_total' => $this->prix_total,
-            'statut' => $this->statut,
+            'prix_total' => $this->total_price,
+            'statut' => $this->status,
             'created_at' => $this->created_at,
             'user' => $this->whenLoaded('user'),
-            'detail_commandes' => $this->whenLoaded('detailcommandes'),
-            'paiements' => PaiementResource::collection($this->whenLoaded('paiements')),
+            'detail_commandes' => $this->whenLoaded(
+                'items'
+            ),
+            'paiements' => PaiementResource::collection(
+                $this->whenLoaded('payments')
+            ),
         ];
     }
 }

@@ -2,35 +2,47 @@
 
 namespace App\Policies;
 
-use App\Models\User;
 use App\Models\Employee;
+use App\Models\User;
 use Illuminate\Auth\Access\HandlesAuthorization;
 
 class EmployeePolicy
 {
     use HandlesAuthorization;
 
-    /**
-     * Determine whether the user can view any models.
-     */
     public function viewAny(User $user): bool
     {
-        return in_array($user->role, ['admin', 'manager']);
+        return in_array($user->role, ['admin', 'manager'], true);
     }
 
-    /**
-     * Determine whether the user can view the model.
-     */
     public function view(User $user, Employee $employee): bool
     {
-        return in_array($user->role, ['admin', 'manager']) || $user->id === $employee->user_id;
+        if (!$this->sameSalon($user, $employee)) {
+            return false;
+        }
+
+        return in_array($user->role, ['admin', 'manager'], true)
+            || (int) $user->id === (int) $employee->user_id;
     }
 
-    /**
-     * Determine whether the user can update the model.
-     */
     public function update(User $user, Employee $employee): bool
     {
-        return $user->role === 'admin' || ($user->role === 'manager' && $user->id === $employee->user_id);
+        return $this->sameSalon($user, $employee)
+            && in_array($user->role, ['admin', 'manager'], true);
+    }
+
+    public function manageAvailability(
+        User $user,
+        Employee $employee
+    ): bool {
+        return $this->sameSalon($user, $employee)
+            && in_array($user->role, ['admin', 'manager'], true);
+    }
+
+    private function sameSalon(
+        User $user,
+        Employee $employee
+    ): bool {
+        return (int) $user->salon_id === (int) $employee->salon_id;
     }
 }

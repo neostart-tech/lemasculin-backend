@@ -3,28 +3,46 @@
 namespace App\Http\Requests\Reservation;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class StoreReservationRequest extends FormRequest
 {
-    /**
-     * Determine if the user is authorized to make this request.
-     */
     public function authorize(): bool
     {
         return true;
     }
 
-    /**
-     * Get the validation rules that apply to the request.
-     */
     public function rules(): array
     {
+        $salonId = $this->user()->salon_id;
+
         return [
-            'client_id' => 'required|exists:clients,id',
-            'service_id' => 'required|exists:services,id',
-            'employee_id' => 'required|exists:employees,id',
-            'scheduled_at' => 'required|date_format:Y-m-d H:i:s',
-            'notes' => 'nullable|string'
+            'client_id' => [
+                'required',
+                'integer',
+                Rule::exists('clients', 'id')
+                    ->where('salon_id', $salonId),
+            ],
+            'service_id' => [
+                'required',
+                'integer',
+                Rule::exists('services', 'id')
+                    ->where('salon_id', $salonId),
+            ],
+            'employee_id' => [
+                'required',
+                'integer',
+                Rule::exists('employees', 'id')
+                    ->where('salon_id', $salonId),
+            ],
+            'scheduled_at' => [
+                'required',
+                'date_format:Y-m-d H:i:s',
+            ],
+            'notes' => [
+                'nullable',
+                'string',
+            ],
         ];
     }
 }
