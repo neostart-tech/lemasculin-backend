@@ -94,7 +94,12 @@ class AuthController extends Controller
 
         $user = $this->userByEmail($salon->id, $email);
 
-        if ($user) {
+        /*
+         * A disabled account must remain administratively locked.
+         * Keep the same generic response to avoid account enumeration,
+         * but do not issue a new reset secret for an inactive user.
+         */
+        if ($user && $user->active) {
             $plainToken = Str::random(64);
 
             DB::table('password_reset_tokens')->updateOrInsert(
@@ -182,7 +187,11 @@ class AuthController extends Controller
                 ->lockForUpdate()
                 ->first();
 
-            if (!$user) {
+            /*
+             * A valid historical reset secret must not bypass an
+             * administrative account deactivation.
+             */
+            if (!$user || !$user->active) {
                 DB::table('password_reset_tokens')
                     ->where('salon_id', $salon->id)
                     ->where('email', $email)
@@ -244,18 +253,30 @@ class AuthController extends Controller
          * A dedicated users.phone_normalized column will replace the
          * collection scan in the next phase.
          */
-        $client = Client::query()
+        $clients = Client::query()
             ->where('salon_id', $salonId)
-            ->whereNotNull('user_id')
-            ->get(['user_id', 'phone'])
-            ->first(
+            ->get(['id', 'user_id', 'phone'])
+            ->filter(
                 static fn (Client $candidate): bool =>
                     PhoneNormalizer::normalize(
                         $candidate->phone
                     ) === $normalizedPhone
-            );
+            )
+            ->values();
 
-        if (!$client) {
+        /*
+         * Tant que phone_normalized n'est pas stocké et indexé en base,
+         * plusieurs représentations textuelles d'un même numéro peuvent
+         * coexister. L'authentification doit échouer de manière fermée
+         * lorsqu'un numéro normalisé ne désigne pas exactement un client.
+         */
+        if ($clients->count() !== 1) {
+            return null;
+        }
+
+        $client = $clients->first();
+
+        if (!$client || !$client->user_id) {
             return null;
         }
 

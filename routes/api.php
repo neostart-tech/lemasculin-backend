@@ -29,7 +29,7 @@ Route::get(
 );
 
 // Protected routes
-Route::middleware('auth:sanctum')->group(function () {
+Route::middleware(['auth:sanctum', 'activeuser'])->group(function () {
     // Auth
     Route::get('/auth/me', 'App\Http\Controllers\Auth\AuthController@me');
     Route::post('/auth/logout', 'App\Http\Controllers\Auth\AuthController@logout');

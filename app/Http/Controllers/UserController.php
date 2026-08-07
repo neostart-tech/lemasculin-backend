@@ -130,9 +130,40 @@ class UserController extends Controller
             'active' => ['sometimes', 'boolean'],
         ]);
 
+        $actor = $request->user();
+
         $this->assertCanAssignRole(
-            $request->user(),
+            $actor,
             $validated['role']
+        );
+
+        if ((int) $actor->id === (int) $user->id) {
+            abort_if(
+                array_key_exists('active', $validated)
+                && !(bool) $validated['active'],
+                403,
+                'Vous ne pouvez pas désactiver votre propre compte.'
+            );
+
+            abort_if(
+                $validated['role'] !== $user->role,
+                403,
+                'Vous ne pouvez pas modifier votre propre rôle.'
+            );
+        }
+
+        $passwordChanged = (
+            array_key_exists('password', $validated)
+            && $validated['password'] !== null
+        );
+
+        $deactivated = (
+            array_key_exists('active', $validated)
+            && !(bool) $validated['active']
+        );
+
+        $roleChanged = (
+            $validated['role'] !== $user->role
         );
 
         $attributes = [
@@ -159,6 +190,19 @@ class UserController extends Controller
         }
 
         $user->update($attributes);
+
+        /*
+         * Toute modification sensible invalide les sessions existantes.
+         * Cela évite qu'un ancien appareil conserve des droits ou un accès
+         * après changement de mot de passe, de rôle ou désactivation.
+         */
+        if (
+            $passwordChanged
+            || $deactivated
+            || $roleChanged
+        ) {
+            $user->tokens()->delete();
+        }
 
         return response()->json($user->fresh());
     }

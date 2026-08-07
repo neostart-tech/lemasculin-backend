@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Support\PhoneNormalizer;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -55,9 +56,28 @@ class AppServiceProvider extends ServiceProvider
             trim((string) $request->header($header))
         );
 
-        $identifier = mb_strtolower(
-            trim((string) $request->input('email'))
+        $rawIdentifier = trim(
+            (string) $request->input('email')
         );
+
+        if (
+            filter_var(
+                $rawIdentifier,
+                FILTER_VALIDATE_EMAIL
+            )
+        ) {
+            $identifier = mb_strtolower(
+                $rawIdentifier
+            );
+        } else {
+            $normalizedPhone = PhoneNormalizer::normalize(
+                $rawIdentifier
+            );
+
+            $identifier = $normalizedPhone !== ''
+                ? $normalizedPhone
+                : mb_strtolower($rawIdentifier);
+        }
 
         return implode('|', [
             $salon !== '' ? $salon : 'default',
