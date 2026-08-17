@@ -10,12 +10,15 @@ class Client extends Model
     use HasFactory;
 
     protected $fillable = [
-        'salon_id', 'user_id', 'first_name', 'last_name', 'email', 'phone', 'birthday',
+        'salon_id', 'user_id', 'first_name', 'last_name', 'email',
+        'email_normalized', 'phone', 'phone_normalized', 'birthday',
         'gender', 'loyalty_points', 'client_category_id', 'preferences'
     ];
 
     protected $hidden = [
         'salon_id',
+        'email_normalized',
+        'phone_normalized',
     ];
 
     protected $casts = [

@@ -100,8 +100,12 @@ class MultiSalonOperationalScopeTest extends TestCase
             $routes
         );
 
-        $this->assertStringContainsString(
-            ")->only(['index', 'store', 'show']);",
+        /*
+         * Verify the route contract without depending on whether the
+         * Route::apiResource declaration is formatted on one or many lines.
+         */
+        $this->assertMatchesRegularExpression(
+            "/->only\\(\\s*\\[\\s*'index'\\s*,\\s*'store'\\s*,\\s*'show'\\s*\\]\\s*\\);/",
             $routes
         );
     }

@@ -7,6 +7,8 @@ use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Reservation;
 use App\Models\Salon;
+use App\Payments\PaymentMethod;
+use App\Payments\PaymentProvider;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -16,9 +18,16 @@ class PaymentService
         Salon $salon,
         array $data
     ): Payment {
+        [
+            'method' => $paymentMethod,
+            'provider' => $paymentProvider,
+        ] = $this->validatePaymentChannel($data);
+
         return DB::transaction(function () use (
             $salon,
-            $data
+            $data,
+            $paymentMethod,
+            $paymentProvider
         ): Payment {
             $hasReservation = !empty(
                 $data['reservation_id'] ?? null
@@ -87,7 +96,8 @@ class PaymentService
                 'order_id' => $order?->id,
                 'amount' => $amount,
                 'purpose' => $purpose,
-                'payment_method' => $data['payment_method'],
+                'payment_method' => $paymentMethod->value,
+                'payment_provider' => $paymentProvider?->value,
                 'status' => 'pending',
                 'paid_at' => null,
                 'transaction_id' => (
@@ -96,6 +106,84 @@ class PaymentService
                 'details' => $data['details'] ?? [],
             ]);
         }, 3);
+    }
+
+    /**
+     * @return array{
+     *     method: PaymentMethod,
+     *     provider: ?PaymentProvider
+     * }
+     */
+    private function validatePaymentChannel(
+        array $data
+    ): array {
+        $methodValue = $data['payment_method'] ?? null;
+
+        if (!is_string($methodValue)) {
+            throw ValidationException::withMessages([
+                'payment_method' => (
+                    'Le moyen de paiement est invalide.'
+                ),
+            ]);
+        }
+
+        $method = PaymentMethod::tryFrom($methodValue);
+
+        if ($method === null) {
+            throw ValidationException::withMessages([
+                'payment_method' => (
+                    'Le moyen de paiement est invalide.'
+                ),
+            ]);
+        }
+
+        $providerValue = $data['payment_provider'] ?? null;
+        $provider = null;
+
+        if ($providerValue !== null) {
+            if (!is_string($providerValue)) {
+                throw ValidationException::withMessages([
+                    'payment_provider' => (
+                        'Le fournisseur de paiement est invalide.'
+                    ),
+                ]);
+            }
+
+            $provider = PaymentProvider::tryFrom(
+                $providerValue
+            );
+
+            if ($provider === null) {
+                throw ValidationException::withMessages([
+                    'payment_provider' => (
+                        'Le fournisseur de paiement est invalide.'
+                    ),
+                ]);
+            }
+        }
+
+        if ($method->requiresProvider() && $provider === null) {
+            throw ValidationException::withMessages([
+                'payment_provider' => (
+                    'Un fournisseur de paiement est requis '
+                    .'pour ce moyen de paiement.'
+                ),
+            ]);
+        }
+
+        if (!$method->requiresProvider() && $provider !== null) {
+            throw ValidationException::withMessages([
+                'payment_provider' => (
+                    'Ce moyen de paiement ne doit pas '
+                    .'utiliser de fournisseur externe.'
+                ),
+            ]);
+        }
+
+        return [
+            'method' => $method,
+            'provider' => $provider,
+        ];
     }
 
     private function assertReservationPayment(

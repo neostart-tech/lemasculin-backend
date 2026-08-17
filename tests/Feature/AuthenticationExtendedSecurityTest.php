@@ -2,6 +2,9 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Support\Facades\Notification;
+use App\Services\Authentication\AuthenticationCodeService;
+use App\Models\AuthenticationCode;
 use App\Models\Client;
 use App\Models\ClientCategory;
 use App\Models\Salon;
@@ -101,13 +104,13 @@ class AuthenticationExtendedSecurityTest extends TestCase
             active: false
         );
 
-        $phone = '+228 90 10 20 30';
+        $user->update([
+            'phone' => '+228 90 10 20 30',
+        ]);
 
-        $this->client(
-            $this->leMasculin,
-            $phone,
-            $user
-        );
+        $user->forceFill([
+            'phone_verified_at' => now(),
+        ])->save();
 
         $this->postForSalon(
             $this->leMasculin,
@@ -121,7 +124,10 @@ class AuthenticationExtendedSecurityTest extends TestCase
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['email']);
 
-        $this->assertDatabaseCount('personal_access_tokens', 0);
+        $this->assertDatabaseCount(
+            'personal_access_tokens',
+            0
+        );
     }
 
     public function test_phone_login_accepts_parentheses_spaces_and_dashes(): void
@@ -131,11 +137,13 @@ class AuthenticationExtendedSecurityTest extends TestCase
             password: 'formatted-phone-password'
         );
 
-        $this->client(
-            $this->leMasculin,
-            '+228 (90) 12-34-56',
-            $user
-        );
+        $user->update([
+            'phone' => '+228 (90) 12-34-56',
+        ]);
+
+        $user->forceFill([
+            'phone_verified_at' => now(),
+        ])->save();
 
         $this->postForSalon(
             $this->leMasculin,
@@ -150,68 +158,30 @@ class AuthenticationExtendedSecurityTest extends TestCase
             ->assertJsonPath('user.id', $user->id);
     }
 
-    public function test_ambiguous_normalized_phone_is_rejected(): void
+    public function test_client_phone_ambiguity_does_not_override_user_identity(): void
     {
-        $first = $this->user(
+        $user = $this->user(
             $this->leMasculin,
-            password: 'first-phone-password'
+            password: 'user-phone-password'
         );
 
-        $second = $this->user(
-            $this->leMasculin,
-            password: 'second-phone-password'
-        );
+        $user->update([
+            'phone' => '+228 90 11 22 33',
+        ]);
+
+        $user->forceFill([
+            'phone_verified_at' => now(),
+        ])->save();
 
         $this->client(
             $this->leMasculin,
             '+228 90 11 22 33',
-            $first
-        );
-
-        $this->client(
-            $this->leMasculin,
-            '+228-90-11-22-33',
-            $second
-        );
-
-        foreach (
-            [
-                'first-phone-password',
-                'second-phone-password',
-            ] as $password
-        ) {
-            $this->postForSalon(
-                $this->leMasculin,
-                '/api/auth/login',
-                [
-                    'email' => '+22890112233',
-                    'password' => $password,
-                    'device_name' => 'ambiguous-phone-device',
-                ]
-            )
-                ->assertUnprocessable()
-                ->assertJsonValidationErrors(['email']);
-        }
-
-        $this->assertDatabaseCount('personal_access_tokens', 0);
-    }
-
-    public function test_linked_phone_is_rejected_when_unlinked_duplicate_exists(): void
-    {
-        $user = $this->user(
-            $this->leMasculin,
-            password: 'linked-duplicate-password'
-        );
-
-        $this->client(
-            $this->leMasculin,
-            '+228 91 22 33 44',
             $user
         );
 
         $this->client(
             $this->leMasculin,
-            '+228-91-22-33-44',
+            '+228-90-11-22-33',
             null
         );
 
@@ -219,15 +189,49 @@ class AuthenticationExtendedSecurityTest extends TestCase
             $this->leMasculin,
             '/api/auth/login',
             [
-                'email' => '+22891223344',
-                'password' => 'linked-duplicate-password',
-                'device_name' => 'linked-unlinked-duplicate',
+                'email' => '+22890112233',
+                'password' => 'user-phone-password',
+                'device_name' => 'client-ambiguity-device',
+            ]
+        )
+            ->assertOk()
+            ->assertJsonPath('user.id', $user->id);
+
+        $this->assertDatabaseCount(
+            'personal_access_tokens',
+            1
+        );
+    }
+
+    public function test_client_phone_alone_cannot_authenticate_user_identity(): void
+    {
+        $user = $this->user(
+            $this->leMasculin,
+            password: 'client-only-phone-password'
+        );
+
+        $this->client(
+            $this->leMasculin,
+            '+228 90 21 22 23',
+            $user
+        );
+
+        $this->postForSalon(
+            $this->leMasculin,
+            '/api/auth/login',
+            [
+                'email' => '+22890212223',
+                'password' => 'client-only-phone-password',
+                'device_name' => 'client-only-phone-device',
             ]
         )
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['email']);
 
-        $this->assertDatabaseCount('personal_access_tokens', 0);
+        $this->assertSame(
+            0,
+            $user->tokens()->count()
+        );
     }
 
     public function test_invalid_phone_never_creates_user_or_client_link(): void
@@ -355,27 +359,37 @@ class AuthenticationExtendedSecurityTest extends TestCase
             password: 'unchanged-password'
         );
 
+        $user->update([
+            'phone' => '+22890010203',
+        ]);
+
+        $user->forceFill([
+            'phone_verified_at' => now(),
+        ])->save();
+
         $client = $this->client(
             $this->leMasculin,
             '+22890010203',
             $user
         );
 
-        $userUpdatedAt = $user->updated_at;
-        $clientUpdatedAt = $client->updated_at;
+        $userUpdatedAt = $user->fresh()->updated_at;
+        $clientUpdatedAt = $client->fresh()->updated_at;
 
         $this->postForSalon(
             $this->leMasculin,
             '/api/auth/login',
             [
-                'email' => $client->phone,
+                'email' => '+22890010203',
                 'password' => 'wrong-password',
                 'device_name' => 'failed-login-device',
             ]
         )->assertUnprocessable();
 
         $this->assertTrue(
-            $user->fresh()->updated_at->equalTo($userUpdatedAt)
+            $user->fresh()->updated_at->equalTo(
+                $userUpdatedAt
+            )
         );
 
         $this->assertTrue(
@@ -384,7 +398,10 @@ class AuthenticationExtendedSecurityTest extends TestCase
             )
         );
 
-        $this->assertDatabaseCount('personal_access_tokens', 0);
+        $this->assertDatabaseCount(
+            'personal_access_tokens',
+            0
+        );
     }
 
     public function test_login_rate_limit_is_isolated_by_salon(): void
@@ -445,6 +462,8 @@ class AuthenticationExtendedSecurityTest extends TestCase
 
     public function test_unknown_recovery_request_does_not_create_token(): void
     {
+        Notification::fake();
+
         $this->postForSalon(
             $this->leMasculin,
             '/api/auth/forgot-password',
@@ -452,26 +471,20 @@ class AuthenticationExtendedSecurityTest extends TestCase
         )->assertOk();
 
         $this->assertDatabaseCount(
-            'password_reset_tokens',
+            'authentication_codes',
             0
         );
+
+        Notification::assertNothingSent();
     }
 
     public function test_recovery_token_is_hashed_and_replaced(): void
     {
-        $user = $this->user($this->leMasculin);
+        Notification::fake();
 
-        DB::table('password_reset_tokens')->insert([
-            'salon_id' => $this->leMasculin->id,
-            'email' => mb_strtolower($user->email),
-            'token' => Hash::make('old-reset-secret'),
-            'created_at' => now()->subMinute(),
-        ]);
-
-        $before = DB::table('password_reset_tokens')
-            ->where('salon_id', $this->leMasculin->id)
-            ->where('email', mb_strtolower($user->email))
-            ->firstOrFail();
+        $user = $this->verifyEmail(
+            $this->user($this->leMasculin)
+        );
 
         $this->postForSalon(
             $this->leMasculin,
@@ -479,31 +492,48 @@ class AuthenticationExtendedSecurityTest extends TestCase
             ['email' => $user->email]
         )->assertOk();
 
-        $after = DB::table('password_reset_tokens')
-            ->where('salon_id', $this->leMasculin->id)
-            ->where('email', mb_strtolower($user->email))
-            ->firstOrFail();
+        $first = AuthenticationCode::query()
+            ->where('user_id', $user->id)
+            ->where(
+                'purpose',
+                AuthenticationCode::PURPOSE_PASSWORD_RESET
+            )
+            ->sole();
 
-        $this->assertSame(
-            (int) $before->id,
-            (int) $after->id
+        $this->assertNull($first->consumed_at);
+
+        /*
+         * The database stores only a password hash, never the numeric OTP.
+         */
+        $this->assertFalse(
+            preg_match(
+                '/^\d{4,9}$/',
+                $first->code_hash
+            ) === 1
         );
+
+        $this->postForSalon(
+            $this->leMasculin,
+            '/api/auth/forgot-password',
+            ['email' => strtoupper($user->email)]
+        )->assertOk();
+
+        $records = AuthenticationCode::query()
+            ->where('user_id', $user->id)
+            ->where(
+                'purpose',
+                AuthenticationCode::PURPOSE_PASSWORD_RESET
+            )
+            ->orderBy('id')
+            ->get();
+
+        $this->assertCount(2, $records);
+        $this->assertNotNull($records->first()->consumed_at);
+        $this->assertNull($records->last()->consumed_at);
 
         $this->assertNotSame(
-            $before->token,
-            $after->token
-        );
-
-        $this->assertFalse(
-            Hash::check(
-                'old-reset-secret',
-                $after->token
-            )
-        );
-
-        $this->assertDatabaseCount(
-            'password_reset_tokens',
-            1
+            $records->first()->code_hash,
+            $records->last()->code_hash
         );
     }
 
@@ -514,18 +544,17 @@ class AuthenticationExtendedSecurityTest extends TestCase
             password: 'wrong-token-old-password'
         );
 
-        $this->resetToken(
-            $this->leMasculin,
-            $user->email,
-            'correct-reset-token'
-        );
+        $code = $this->passwordResetCode($user);
+        $wrongCode = $code === '000000'
+            ? '000001'
+            : '000000';
 
         $this->postForSalon(
             $this->leMasculin,
             '/api/auth/reset-password',
             [
                 'email' => $user->email,
-                'token' => 'wrong-reset-token',
+                'token' => $wrongCode,
                 'password' => 'wrong-token-new-password',
                 'password_confirmation' => (
                     'wrong-token-new-password'
@@ -540,13 +569,16 @@ class AuthenticationExtendedSecurityTest extends TestCase
             )
         );
 
-        $this->assertDatabaseHas(
-            'password_reset_tokens',
-            [
-                'salon_id' => $this->leMasculin->id,
-                'email' => mb_strtolower($user->email),
-            ]
-        );
+        $record = AuthenticationCode::query()
+            ->where('user_id', $user->id)
+            ->where(
+                'purpose',
+                AuthenticationCode::PURPOSE_PASSWORD_RESET
+            )
+            ->sole();
+
+        $this->assertSame(1, $record->attempts);
+        $this->assertNull($record->consumed_at);
     }
 
     public function test_reset_rejects_mismatched_confirmation(): void
@@ -556,18 +588,14 @@ class AuthenticationExtendedSecurityTest extends TestCase
             password: 'confirmation-old-password'
         );
 
-        $this->resetToken(
-            $this->leMasculin,
-            $user->email,
-            'confirmation-reset-token'
-        );
+        $code = $this->passwordResetCode($user);
 
         $this->postForSalon(
             $this->leMasculin,
             '/api/auth/reset-password',
             [
                 'email' => $user->email,
-                'token' => 'confirmation-reset-token',
+                'token' => $code,
                 'password' => 'confirmation-new-password',
                 'password_confirmation' => (
                     'different-new-password'
@@ -583,6 +611,13 @@ class AuthenticationExtendedSecurityTest extends TestCase
                 $user->fresh()->password
             )
         );
+
+        $this->assertNull(
+            AuthenticationCode::query()
+                ->where('user_id', $user->id)
+                ->sole()
+                ->consumed_at
+        );
     }
 
     public function test_reset_accepts_exactly_eight_character_password(): void
@@ -592,18 +627,14 @@ class AuthenticationExtendedSecurityTest extends TestCase
             password: 'eight-old-password'
         );
 
-        $this->resetToken(
-            $this->leMasculin,
-            $user->email,
-            'eight-character-reset'
-        );
+        $code = $this->passwordResetCode($user);
 
         $this->postForSalon(
             $this->leMasculin,
             '/api/auth/reset-password',
             [
                 'email' => $user->email,
-                'token' => 'eight-character-reset',
+                'token' => $code,
                 'password' => 'Abcd1234',
                 'password_confirmation' => 'Abcd1234',
             ]
@@ -624,19 +655,14 @@ class AuthenticationExtendedSecurityTest extends TestCase
             password: 'fresh-token-old-password'
         );
 
-        $this->resetToken(
-            $this->leMasculin,
-            $user->email,
-            'fresh-reset-token',
-            now()->subMinutes(59)
-        );
+        $code = $this->passwordResetCode($user);
 
         $this->postForSalon(
             $this->leMasculin,
             '/api/auth/reset-password',
             [
                 'email' => $user->email,
-                'token' => 'fresh-reset-token',
+                'token' => $code,
                 'password' => 'fresh-token-new-password',
                 'password_confirmation' => (
                     'fresh-token-new-password'
@@ -654,31 +680,35 @@ class AuthenticationExtendedSecurityTest extends TestCase
 
     public function test_reset_only_consumes_matching_salon_token(): void
     {
-        $user = $this->user(
-            $this->leMasculin,
-            password: 'tenant-reset-old-password'
+        $user = $this->verifyEmail(
+            $this->user(
+                $this->leMasculin,
+                password: 'tenant-reset-old-password'
+            )
         );
 
-        $email = mb_strtolower($user->email);
+        $foreignUser = User::query()->create([
+            'salon_id' => $this->sabEsthetic->id,
+            'name' => 'Foreign Recovery Identity',
+            'email' => $user->email,
+            'password' => Hash::make(
+                'foreign-tenant-reset-password'
+            ),
+            'role' => 'client',
+            'active' => true,
+        ]);
 
-        $this->resetToken(
-            $this->leMasculin,
-            $email,
-            'primary-salon-token'
-        );
+        $foreignUser = $this->verifyEmail($foreignUser);
 
-        $this->resetToken(
-            $this->sabEsthetic,
-            $email,
-            'secondary-salon-token'
-        );
+        $primaryCode = $this->passwordResetCode($user);
+        $this->passwordResetCode($foreignUser);
 
         $this->postForSalon(
             $this->leMasculin,
             '/api/auth/reset-password',
             [
-                'email' => $email,
-                'token' => 'primary-salon-token',
+                'email' => $user->email,
+                'token' => $primaryCode,
                 'password' => 'tenant-reset-new-password',
                 'password_confirmation' => (
                     'tenant-reset-new-password'
@@ -686,20 +716,18 @@ class AuthenticationExtendedSecurityTest extends TestCase
             ]
         )->assertOk();
 
-        $this->assertDatabaseMissing(
-            'password_reset_tokens',
-            [
-                'salon_id' => $this->leMasculin->id,
-                'email' => $email,
-            ]
+        $this->assertNotNull(
+            AuthenticationCode::query()
+                ->where('user_id', $user->id)
+                ->sole()
+                ->consumed_at
         );
 
-        $this->assertDatabaseHas(
-            'password_reset_tokens',
-            [
-                'salon_id' => $this->sabEsthetic->id,
-                'email' => $email,
-            ]
+        $this->assertNull(
+            AuthenticationCode::query()
+                ->where('user_id', $foreignUser->id)
+                ->sole()
+                ->consumed_at
         );
     }
 
@@ -710,23 +738,21 @@ class AuthenticationExtendedSecurityTest extends TestCase
             password: 'first-email-old-password'
         );
 
-        $second = $this->user(
-            $this->leMasculin,
-            password: 'second-email-old-password'
+        $second = $this->verifyEmail(
+            $this->user(
+                $this->leMasculin,
+                password: 'second-email-old-password'
+            )
         );
 
-        $this->resetToken(
-            $this->leMasculin,
-            $first->email,
-            'first-email-reset-token'
-        );
+        $code = $this->passwordResetCode($first);
 
         $this->postForSalon(
             $this->leMasculin,
             '/api/auth/reset-password',
             [
                 'email' => $second->email,
-                'token' => 'first-email-reset-token',
+                'token' => $code,
                 'password' => 'second-email-new-password',
                 'password_confirmation' => (
                     'second-email-new-password'
@@ -740,13 +766,24 @@ class AuthenticationExtendedSecurityTest extends TestCase
                 $second->fresh()->password
             )
         );
+
+        $this->assertNull(
+            AuthenticationCode::query()
+                ->where('user_id', $first->id)
+                ->sole()
+                ->consumed_at
+        );
     }
 
     public function test_forgot_password_never_changes_current_password(): void
     {
-        $user = $this->user(
-            $this->leMasculin,
-            password: 'unchanged-recovery-password'
+        Notification::fake();
+
+        $user = $this->verifyEmail(
+            $this->user(
+                $this->leMasculin,
+                password: 'unchanged-recovery-password'
+            )
         );
 
         $this->postForSalon(
@@ -760,6 +797,14 @@ class AuthenticationExtendedSecurityTest extends TestCase
                 'unchanged-recovery-password',
                 $user->fresh()->password
             )
+        );
+
+        $this->assertSame(
+            1,
+            AuthenticationCode::query()
+                ->where('user_id', $user->id)
+                ->whereNull('consumed_at')
+                ->count()
         );
     }
 
@@ -779,7 +824,7 @@ class AuthenticationExtendedSecurityTest extends TestCase
         string $password = 'test-password',
         bool $active = true
     ): User {
-        return User::query()->create([
+        $user = User::query()->create([
             'salon_id' => $salon->id,
             'name' => strtoupper($role).' '.Str::random(8),
             'email' => Str::uuid().'@example.test',
@@ -787,6 +832,12 @@ class AuthenticationExtendedSecurityTest extends TestCase
             'role' => $role,
             'active' => $active,
         ]);
+
+        $user->forceFill([
+            'email_verified_at' => now(),
+        ])->save();
+
+        return $user->fresh();
     }
 
     private function client(
@@ -806,21 +857,29 @@ class AuthenticationExtendedSecurityTest extends TestCase
         ]);
     }
 
-    private function resetToken(
-        Salon $salon,
-        string $email,
-        string $plainToken,
-        mixed $createdAt = null
-    ): void {
-        DB::table('password_reset_tokens')->updateOrInsert(
-            [
-                'salon_id' => $salon->id,
-                'email' => mb_strtolower($email),
-            ],
-            [
-                'token' => Hash::make($plainToken),
-                'created_at' => $createdAt ?? now(),
-            ]
+    private function passwordResetCode(
+        User $user
+    ): string {
+        $user = $this->verifyEmail($user);
+
+        return app(
+            AuthenticationCodeService::class
+        )->issue(
+            $user,
+            AuthenticationCode::CHANNEL_EMAIL,
+            AuthenticationCode::PURPOSE_PASSWORD_RESET,
+            $user->email
         );
+    }
+
+    private function verifyEmail(User $user): User
+    {
+        if ($user->email_verified_at === null) {
+            $user->forceFill([
+                'email_verified_at' => now(),
+            ])->save();
+        }
+
+        return $user->fresh();
     }
 }

@@ -2,24 +2,46 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
 
 class SiteSetting extends Model
 {
     use HasFactory;
 
-    protected $fillable = ['key', 'value', 'type', 'group', 'description'];
-
-    protected $casts = [
-        'value' => 'string', // Type-based casting logic often handled in a Service
+    protected $fillable = [
+        'salon_id',
+        'key',
+        'value',
+        'type',
+        'group',
+        'description',
     ];
 
-    /**
-     * Get settings by group
-     */
-    public static function getGroup($group)
+    protected $hidden = [
+        'salon_id',
+    ];
+
+    protected $casts = [
+        'value' => 'string',
+    ];
+
+    public function salon()
     {
-        return self::where('group', $group)->pluck('value', 'key')->toArray();
+        return $this->belongsTo(Salon::class);
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public static function getGroup(
+        string $group,
+        int $salonId
+    ): array {
+        return self::query()
+            ->where('salon_id', $salonId)
+            ->where('group', $group)
+            ->pluck('value', 'key')
+            ->toArray();
     }
 }

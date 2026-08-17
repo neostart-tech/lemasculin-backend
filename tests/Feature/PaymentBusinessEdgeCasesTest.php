@@ -233,7 +233,7 @@ class PaymentBusinessEdgeCasesTest extends TestCase
             'reservation_id' => $this->reservation->id,
             'amount' => 1000,
             'purpose' => 'deposit',
-            'payment_method' => 'Semoa',
+            'payment_method' => 'cash',
             'transaction_id' => 'EDGE-'.Str::uuid(),
         ], $overrides);
     }
@@ -247,7 +247,7 @@ class PaymentBusinessEdgeCasesTest extends TestCase
             'order_id' => $order->id,
             'amount' => $order->total_price,
             'purpose' => 'full',
-            'payment_method' => 'Semoa',
+            'payment_method' => 'cash',
             'transaction_id' => 'ORDER-EDGE-'.Str::uuid(),
         ], $overrides);
     }

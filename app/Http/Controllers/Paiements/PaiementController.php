@@ -6,8 +6,6 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Payment\StorePaymentRequest;
 use App\Http\Resources\PaiementResource;
 use App\Models\Payment;
-use App\Models\Order;
-use App\Notifications\CommandeTermineeNotification;
 use App\Services\OrderPaymentSettlementService;
 use Illuminate\Support\Facades\Notification;
 use App\Models\User;
@@ -146,7 +144,6 @@ class PaiementController extends Controller
 
         if ($result['newly_settled']) {
             $this->sendOrderNotifications(
-                $result['order'],
                 (int) $paiement->salon_id,
                 $result['stock_alerts']
             );
@@ -164,18 +161,9 @@ class PaiementController extends Controller
      * }> $stockAlerts
      */
     private function sendOrderNotifications(
-        Order $order,
         int $salonId,
         array $stockAlerts
     ): void {
-        $order->loadMissing('user');
-
-        if ($order->user) {
-            $order->user->notify(
-                new CommandeTermineeNotification()
-            );
-        }
-
         $admins = User::query()
             ->where('salon_id', $salonId)
             ->where('role', 'admin')

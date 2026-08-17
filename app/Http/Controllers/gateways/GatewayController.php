@@ -7,6 +7,8 @@ use App\Http\Resources\GatewayResource;
 use App\Models\Gateway;
 use App\Services\CashPayService;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class GatewayController extends Controller
 {
@@ -19,7 +21,38 @@ class GatewayController extends Controller
             !$lastSync ||
             Carbon::parse($lastSync)->diffInHours(now()) >= 24
         ) {
-            $cashPay->syncGateways();
+            try {
+                $cashPay->syncGateways();
+            } catch (Throwable $exception) {
+                $hasActiveCache = Gateway::query()
+                    ->where('actif', true)
+                    ->exists();
+
+                if (!$hasActiveCache) {
+                    Log::warning(
+                        'CashPay gateway catalog refresh failed; '
+                        .'no active local cache is available.',
+                        [
+                            'exception' => $exception::class,
+                        ]
+                    );
+
+                    return response()->json([
+                        'error' => (
+                            'Les moyens de paiement sont '
+                            .'temporairement indisponibles.'
+                        ),
+                    ], 503);
+                }
+
+                Log::warning(
+                    'CashPay gateway catalog refresh failed; '
+                    .'serving active local cache.',
+                    [
+                        'exception' => $exception::class,
+                    ]
+                );
+            }
         }
 
         return GatewayResource::collection(

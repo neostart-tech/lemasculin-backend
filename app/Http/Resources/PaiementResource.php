@@ -14,6 +14,7 @@ class PaiementResource extends JsonResource
             'commande_id' => $this->order_id,
             'reservation_id' => $this->reservation_id,
             'moyen_paiement' => $this->payment_method,
+            'fournisseur_paiement' => $this->payment_provider,
             'reference_transaction' => $this->transaction_id,
             'montant' => $this->amount,
             'statut' => $this->status,

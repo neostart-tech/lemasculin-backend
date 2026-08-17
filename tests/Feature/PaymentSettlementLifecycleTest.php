@@ -6,6 +6,7 @@ use App\Models\Client;
 use App\Models\ClientCategory;
 use App\Models\Employee;
 use App\Models\Order;
+use App\Models\NotificationOutbox;
 use App\Models\Payment;
 use App\Models\Reservation;
 use App\Models\Salon;
@@ -354,6 +355,445 @@ class PaymentSettlementLifecycleTest extends TestCase
         $this->assertSame(
             '0.00',
             $this->reservation->deposit_paid_amount
+        );
+    }
+
+    public function test_paid_reservation_payment_creates_customer_email_outbox(): void
+    {
+        $payment = $this->payment([
+            'amount' => 750,
+            'purpose' => 'deposit',
+        ]);
+
+        $this->settlement()->markPaid($payment);
+
+        $entry = NotificationOutbox::query()
+            ->where('aggregate_type', 'payment')
+            ->where('aggregate_id', (string) $payment->id)
+            ->where('channel', 'email')
+            ->firstOrFail();
+
+        $this->assertSame(
+            (int) $this->salon->id,
+            (int) $entry->salon_id
+        );
+        $this->assertSame(
+            'payment.received',
+            $entry->event_type
+        );
+        $this->assertSame(
+            'user',
+            $entry->recipient_type
+        );
+        $this->assertSame(
+            (string) $this->clientUser->id,
+            $entry->recipient_id
+        );
+        $this->assertSame(
+            $this->clientUser->email_normalized,
+            $entry->destination
+        );
+        $this->assertSame(
+            "payment:{$payment->id}:customer:email",
+            $entry->deduplication_key
+        );
+        $this->assertSame('pending', $entry->status);
+
+        $this->assertSame(
+            (string) $payment->id,
+            (string) data_get(
+                $entry->payload,
+                'payment_id'
+            )
+        );
+        $this->assertSame(
+            (string) $this->reservation->id,
+            (string) data_get(
+                $entry->payload,
+                'reservation_id'
+            )
+        );
+        $this->assertSame(
+            '750.00',
+            (string) data_get(
+                $entry->payload,
+                'amount'
+            )
+        );
+        $this->assertSame(
+            'deposit',
+            data_get(
+                $entry->payload,
+                'purpose'
+            )
+        );
+    }
+
+    public function test_paid_reservation_payment_creates_whatsapp_outbox_when_user_has_phone(): void
+    {
+        $this->clientUser->phone = '+22890123456';
+        $this->clientUser->save();
+
+        $payment = $this->payment([
+            'amount' => 500,
+            'purpose' => 'deposit',
+        ]);
+
+        $this->settlement()->markPaid($payment);
+
+        $entries = NotificationOutbox::query()
+            ->where('aggregate_type', 'payment')
+            ->where('aggregate_id', (string) $payment->id)
+            ->orderBy('channel')
+            ->get();
+
+        $this->assertCount(2, $entries);
+
+        $email = $entries->firstWhere(
+            'channel',
+            'email'
+        );
+
+        $whatsapp = $entries->firstWhere(
+            'channel',
+            'whatsapp'
+        );
+
+        $this->assertNotNull($email);
+        $this->assertNotNull($whatsapp);
+
+        $this->assertSame(
+            $this->clientUser->email_normalized,
+            $email->destination
+        );
+
+        $this->assertSame(
+            '+22890123456',
+            $whatsapp->destination
+        );
+
+        $this->assertSame(
+            "payment:{$payment->id}:customer:whatsapp",
+            $whatsapp->deduplication_key
+        );
+    }
+
+    public function test_paid_reservation_payment_prefers_linked_user_contact_snapshot(): void
+    {
+        $originalEmail = $this->clientUser->email_normalized;
+
+        $this->client->forceFill([
+            'email' => 'stale-client@example.test',
+            'email_normalized' => 'stale-client@example.test',
+        ])->save();
+
+        $payment = $this->payment([
+            'amount' => 500,
+            'purpose' => 'deposit',
+        ]);
+
+        $this->settlement()->markPaid($payment);
+
+        $entry = NotificationOutbox::query()
+            ->where('aggregate_type', 'payment')
+            ->where('aggregate_id', (string) $payment->id)
+            ->where('channel', 'email')
+            ->firstOrFail();
+
+        $this->assertSame(
+            $originalEmail,
+            $entry->destination
+        );
+
+        $this->clientUser->email = (
+            'changed-after-payment@example.test'
+        );
+        $this->clientUser->save();
+
+        $this->assertSame(
+            $originalEmail,
+            $entry->fresh()->destination
+        );
+    }
+
+    public function test_replaying_paid_reservation_payment_does_not_duplicate_outbox(): void
+    {
+        $payment = $this->payment([
+            'amount' => 500,
+            'purpose' => 'deposit',
+        ]);
+
+        $this->settlement()->markPaid($payment);
+
+        $this->settlement()->markPaid(
+            $payment->fresh()
+        );
+
+        $this->assertSame(
+            1,
+            NotificationOutbox::query()
+                ->where('aggregate_type', 'payment')
+                ->where(
+                    'aggregate_id',
+                    (string) $payment->id
+                )
+                ->where('channel', 'email')
+                ->count()
+        );
+    }
+
+    public function test_failed_reservation_payment_creates_no_outbox(): void
+    {
+        $payment = $this->payment([
+            'amount' => 500,
+            'purpose' => 'deposit',
+        ]);
+
+        $this->settlement()->markFailed($payment);
+
+        $this->assertSame(
+            0,
+            NotificationOutbox::query()
+                ->where('aggregate_type', 'payment')
+                ->where(
+                    'aggregate_id',
+                    (string) $payment->id
+                )
+                ->count()
+        );
+    }
+
+    public function test_outbox_failure_rolls_back_reservation_payment_atomically(): void
+    {
+        $payment = $this->payment([
+            'amount' => 500,
+            'purpose' => 'deposit',
+        ]);
+
+        $writer = \Mockery::mock(
+            \App\Services\Notifications\BusinessNotificationOutboxWriter::class
+        );
+
+        $writer
+            ->shouldReceive('recordReservationPaymentPaid')
+            ->once()
+            ->andThrow(
+                new \RuntimeException(
+                    'forced outbox failure'
+                )
+            );
+
+        app()->instance(
+            \App\Services\Notifications\BusinessNotificationOutboxWriter::class,
+            $writer
+        );
+
+        try {
+            $this->settlement()->markPaid($payment);
+
+            $this->fail(
+                'Le settlement devait échouer avec le writer simulé.'
+            );
+        } catch (\RuntimeException $exception) {
+            $this->assertSame(
+                'forced outbox failure',
+                $exception->getMessage()
+            );
+        }
+
+        $payment->refresh();
+        $this->reservation->refresh();
+
+        $this->assertSame(
+            'pending',
+            $payment->status
+        );
+        $this->assertNull(
+            $payment->paid_at
+        );
+        $this->assertSame(
+            '0.00',
+            (string) $this->reservation
+                ->deposit_paid_amount
+        );
+        $this->assertSame(
+            0,
+            NotificationOutbox::query()
+                ->where(
+                    'aggregate_type',
+                    'payment'
+                )
+                ->where(
+                    'aggregate_id',
+                    (string) $payment->id
+                )
+                ->count()
+        );
+    }
+
+    public function test_unlinked_reservation_client_uses_client_contact_snapshot(): void
+    {
+        $this->client->forceFill([
+            'user_id' => null,
+            'email' => 'fallback-client@example.test',
+            'email_normalized' => (
+                'fallback-client@example.test'
+            ),
+            /*
+             * Le schéma historique impose encore clients.phone.
+             * Une valeur legacy non canonique représente donc
+             * l'absence de canal WhatsApp exploitable.
+             */
+            'phone' => 'TEST-NO-WHATSAPP-FALLBACK',
+            'phone_normalized' => null,
+        ])->save();
+
+        $payment = $this->payment([
+            'amount' => 500,
+            'purpose' => 'deposit',
+        ]);
+
+        $this->settlement()->markPaid($payment);
+
+        $entry = NotificationOutbox::query()
+            ->where(
+                'aggregate_type',
+                'payment'
+            )
+            ->where(
+                'aggregate_id',
+                (string) $payment->id
+            )
+            ->where('channel', 'email')
+            ->firstOrFail();
+
+        $this->assertSame(
+            'client',
+            $entry->recipient_type
+        );
+        $this->assertSame(
+            (string) $this->client->id,
+            $entry->recipient_id
+        );
+        $this->assertSame(
+            'fallback-client@example.test',
+            $entry->destination
+        );
+    }
+
+    public function test_cross_salon_linked_user_is_never_used_as_outbox_recipient(): void
+    {
+        $otherSalon = \App\Models\Salon::query()
+            ->create([
+                'name' => 'Outbox Foreign Salon',
+                'slug' => 'outbox-foreign-salon',
+                'domain' => null,
+                'is_default' => false,
+                'is_active' => true,
+            ]);
+
+        $foreignUser = \App\Models\User::query()
+            ->create([
+                'salon_id' => $otherSalon->id,
+                'name' => 'Foreign User',
+                'email' => 'foreign@example.test',
+                'phone' => null,
+                'password' => 'StrongPassword123!',
+                'role' => 'client',
+                'active' => true,
+            ]);
+
+        $this->client->forceFill([
+            'user_id' => $foreignUser->id,
+            'email' => 'local-client@example.test',
+            'email_normalized' => (
+                'local-client@example.test'
+            ),
+            'phone' => 'TEST-NO-WHATSAPP-CROSS-SALON',
+            'phone_normalized' => null,
+        ])->save();
+
+        $payment = $this->payment([
+            'amount' => 500,
+            'purpose' => 'deposit',
+        ]);
+
+        $this->settlement()->markPaid($payment);
+
+        $entry = NotificationOutbox::query()
+            ->where(
+                'aggregate_type',
+                'payment'
+            )
+            ->where(
+                'aggregate_id',
+                (string) $payment->id
+            )
+            ->where('channel', 'email')
+            ->firstOrFail();
+
+        $this->assertSame(
+            'client',
+            $entry->recipient_type
+        );
+        $this->assertSame(
+            (string) $this->client->id,
+            $entry->recipient_id
+        );
+        $this->assertSame(
+            'local-client@example.test',
+            $entry->destination
+        );
+        $this->assertNotSame(
+            'foreign@example.test',
+            $entry->destination
+        );
+    }
+
+    public function test_paid_reservation_without_deliverable_contact_still_settles_without_outbox(): void
+    {
+        $this->client->forceFill([
+            'user_id' => null,
+            'email' => null,
+            'email_normalized' => null,
+            'phone' => 'TEST-NO-DELIVERABLE-CONTACT',
+            'phone_normalized' => null,
+        ])->save();
+
+        $payment = $this->payment([
+            'amount' => 500,
+            'purpose' => 'deposit',
+        ]);
+
+        $this->settlement()->markPaid($payment);
+
+        $payment->refresh();
+        $this->reservation->refresh();
+
+        $this->assertSame(
+            'paid',
+            $payment->status
+        );
+        $this->assertNotNull(
+            $payment->paid_at
+        );
+        $this->assertSame(
+            '500.00',
+            (string) $this->reservation
+                ->deposit_paid_amount
+        );
+        $this->assertSame(
+            0,
+            NotificationOutbox::query()
+                ->where(
+                    'aggregate_type',
+                    'payment'
+                )
+                ->where(
+                    'aggregate_id',
+                    (string) $payment->id
+                )
+                ->count()
         );
     }
 

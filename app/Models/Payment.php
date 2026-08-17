@@ -17,6 +17,7 @@ class Payment extends Model
         'amount',
         'purpose',
         'payment_method',
+        'payment_provider',
         'status',
         'paid_at',
         'transaction_id',

@@ -6,11 +6,17 @@ use App\Models\Client;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Reservation;
+use App\Services\Notifications\BusinessNotificationOutboxWriter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class PaymentSettlementService
 {
+    public function __construct(
+        private readonly BusinessNotificationOutboxWriter $outbox
+    ) {
+    }
+
     public function markPaid(Payment $payment): Payment
     {
         return $this->transition($payment, 'paid');
@@ -58,6 +64,14 @@ class PaymentSettlementService
                 $this->synchronizeDepositPaidAmount(
                     $target
                 );
+
+                if ($targetStatus === 'paid') {
+                    $this->outbox
+                        ->recordReservationPaymentPaid(
+                            $lockedPayment,
+                            $target
+                        );
+                }
             }
 
             return $lockedPayment->fresh();

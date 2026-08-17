@@ -3,21 +3,23 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
-use App\Models\Client;
+use App\Models\AuthenticationCode;
 use App\Models\User;
+use App\Services\Authentication\AuthenticationCodeDeliveryService;
+use App\Services\Authentication\AuthenticationCodeService;
 use App\Services\CurrentSalon;
 use App\Support\PhoneNormalizer;
 use Illuminate\Http\Request;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
     public function __construct(
-        private readonly CurrentSalon $currentSalon
+        private readonly CurrentSalon $currentSalon,
+        private readonly AuthenticationCodeService $authenticationCodes,
+        private readonly AuthenticationCodeDeliveryService $authenticationCodeDelivery
     ) {
     }
 
@@ -37,15 +39,28 @@ class AuthController extends Controller
 
         $salon = $this->currentSalon->forRequest($request);
         $identifier = trim($validated['email']);
+        $isEmailIdentifier = filter_var(
+            $identifier,
+            FILTER_VALIDATE_EMAIL
+        ) !== false;
 
-        $user = filter_var($identifier, FILTER_VALIDATE_EMAIL)
+        $user = $isEmailIdentifier
             ? $this->userByEmail($salon->id, $identifier)
-            : $this->userByClientPhone($salon->id, $identifier);
+            : $this->userByPhone($salon->id, $identifier);
+
+        $identityVerified = $user
+            ? (
+                $isEmailIdentifier
+                    ? $user->email_verified_at !== null
+                    : $user->phone_verified_at !== null
+            )
+            : false;
 
         if (
             !$user
             || !$user->active
             || !Hash::check($validated['password'], $user->password)
+            || !$identityVerified
         ) {
             throw ValidationException::withMessages([
                 'email' => ['Identifiants incorrects.'],
@@ -86,38 +101,80 @@ class AuthController extends Controller
     public function forgotPassword(Request $request)
     {
         $validated = $request->validate([
-            'email' => ['required', 'email', 'max:255'],
+            /*
+             * The historical "email" key remains the recovery identifier for
+             * frontend compatibility. It may now contain either an email
+             * address or a phone number.
+             */
+            'email' => ['required', 'string', 'max:255'],
+            'phone_country' => [
+                'nullable',
+                'string',
+                'size:2',
+            ],
         ]);
 
         $salon = $this->currentSalon->forRequest($request);
-        $email = mb_strtolower(trim($validated['email']));
 
-        $user = $this->userByEmail($salon->id, $email);
+        $identity = $this->passwordRecoveryIdentity(
+            $validated['email'],
+            $validated['phone_country'] ?? null
+        );
+
+        $user = User::query()
+            ->where('salon_id', $salon->id)
+            ->where(
+                $identity['column'],
+                $identity['destination']
+            )
+            ->first();
 
         /*
-         * A disabled account must remain administratively locked.
-         * Keep the same generic response to avoid account enumeration,
-         * but do not issue a new reset secret for an inactive user.
+         * Password recovery is available only through the exact verified
+         * identity requested on an active account. User remains the only
+         * authentication identity source; Client is never consulted here.
+         * Every non-eligible account receives the same public response.
          */
-        if ($user && $user->active) {
-            $plainToken = Str::random(64);
-
-            DB::table('password_reset_tokens')->updateOrInsert(
-                [
-                    'salon_id' => $salon->id,
-                    'email' => $email,
-                ],
-                [
-                    'token' => Hash::make($plainToken),
-                    'created_at' => now(),
-                ]
+        if (
+            $user
+            && $user->active
+            && $user->getAttribute(
+                $identity['verified_column']
+            ) !== null
+        ) {
+            $plainCode = $this->authenticationCodes->issue(
+                $user,
+                $identity['channel'],
+                AuthenticationCode::PURPOSE_PASSWORD_RESET,
+                $identity['destination']
             );
 
-            /*
-             * The plain token intentionally remains only in memory.
-             * A later outbox implementation will deliver it through an
-             * approved WhatsApp/SMS provider after the database operation.
-             */
+            try {
+                /*
+                 * Authentication OTPs are delivered synchronously so the
+                 * plain code is never serialized into the database queue.
+                 */
+                $this->authenticationCodeDelivery->deliver(
+                    $user,
+                    $identity['channel'],
+                    AuthenticationCode::PURPOSE_PASSWORD_RESET,
+                    $identity['destination'],
+                    $plainCode
+                );
+            } catch (\Throwable) {
+                /*
+                 * A code that was not delivered must never remain usable.
+                 * Invalidate only the exact issued code so a concurrent,
+                 * newer successful recovery request is not cancelled.
+                 */
+                $this->authenticationCodes->invalidateIssuedCode(
+                    $user,
+                    $identity['channel'],
+                    AuthenticationCode::PURPOSE_PASSWORD_RESET,
+                    $identity['destination'],
+                    $plainCode
+                );
+            }
         }
 
         return response()->json([
@@ -128,14 +185,28 @@ class AuthController extends Controller
         ]);
     }
 
-    /**
-     * Reset a password with tenant scoping, expiry and one-time consumption.
-     */
     public function resetPassword(Request $request)
     {
         $validated = $request->validate([
-            'email' => ['required', 'email', 'max:255'],
-            'token' => ['required', 'string'],
+            /*
+             * The historical "email" key remains the recovery identifier for
+             * frontend compatibility. It may contain email or phone.
+             */
+            'email' => ['required', 'string', 'max:255'],
+            'phone_country' => [
+                'nullable',
+                'string',
+                'size:2',
+            ],
+            /*
+             * The historical request key is kept for frontend compatibility.
+             * Its value is now the numeric one-time authentication code.
+             */
+            'token' => [
+                'required',
+                'string',
+                'regex:/^\d{4,9}$/',
+            ],
             'password' => [
                 'required',
                 'string',
@@ -145,61 +216,83 @@ class AuthController extends Controller
         ]);
 
         $salon = $this->currentSalon->forRequest($request);
-        $email = mb_strtolower(trim($validated['email']));
+
+        $identity = $this->passwordRecoveryIdentity(
+            $validated['email'],
+            $validated['phone_country'] ?? null
+        );
 
         return DB::transaction(function () use (
             $salon,
-            $email,
+            $identity,
             $validated
         ) {
-            $record = DB::table('password_reset_tokens')
+            $user = User::query()
                 ->where('salon_id', $salon->id)
-                ->where('email', $email)
+                ->where(
+                    $identity['column'],
+                    $identity['destination']
+                )
                 ->lockForUpdate()
                 ->first();
 
-            $expiryMinutes = (int) config(
-                'auth.passwords.users.expire',
-                60
-            );
-
-            $expired = !$record
-                || !$record->created_at
-                || Carbon::parse($record->created_at)
-                    ->addMinutes($expiryMinutes)
-                    ->isPast();
-
             if (
-                $expired
-                || !Hash::check(
-                    $validated['token'],
-                    (string) ($record->token ?? '')
-                )
+                !$user
+                || !$user->active
+                || $user->getAttribute(
+                    $identity['verified_column']
+                ) === null
             ) {
+                if ($user) {
+                    $this->authenticationCodes
+                        ->invalidateActiveFlow(
+                            $user,
+                            $identity['channel'],
+                            AuthenticationCode::PURPOSE_PASSWORD_RESET
+                        );
+                }
+
                 return response()->json([
-                    'message' => 'Lien expiré ou invalide.',
+                    'message' => 'Code expiré ou invalide.',
                 ], 400);
             }
 
-            $user = User::query()
-                ->where('salon_id', $salon->id)
-                ->whereRaw('LOWER(email) = ?', [$email])
-                ->lockForUpdate()
-                ->first();
+            /*
+             * AuthenticationCodeService performs expiry, attempt limits,
+             * tenant and channel scoping, and one-time consumption while
+             * holding the authentication flow locks. The outer transaction
+             * keeps successful verification atomic with the password update.
+             */
+            $verified = $this->authenticationCodes->verify(
+                $user,
+                $identity['channel'],
+                AuthenticationCode::PURPOSE_PASSWORD_RESET,
+                $identity['destination'],
+                $validated['token']
+            );
+
+            if (!$verified) {
+                return response()->json([
+                    'message' => 'Code expiré ou invalide.',
+                ], 400);
+            }
 
             /*
-             * A valid historical reset secret must not bypass an
-             * administrative account deactivation.
+             * A successful password reset closes every remaining recovery
+             * flow for this user, regardless of which verified channel was
+             * used. Otherwise an OTP issued on the other channel could still
+             * be replayed immediately after the password has changed.
              */
-            if (!$user || !$user->active) {
-                DB::table('password_reset_tokens')
-                    ->where('salon_id', $salon->id)
-                    ->where('email', $email)
-                    ->delete();
-
-                return response()->json([
-                    'message' => 'Lien expiré ou invalide.',
-                ], 400);
+            foreach ([
+                AuthenticationCode::CHANNEL_EMAIL,
+                AuthenticationCode::CHANNEL_WHATSAPP,
+            ] as $recoveryChannel) {
+                $this->authenticationCodes
+                    ->invalidateActiveFlow(
+                        $user,
+                        $recoveryChannel,
+                        AuthenticationCode::PURPOSE_PASSWORD_RESET
+                    );
             }
 
             $user->password = Hash::make(
@@ -208,14 +301,10 @@ class AuthController extends Controller
             $user->save();
 
             /*
-             * A password change invalidates every existing device session.
+             * A successful password reset invalidates every existing device
+             * session for this user, regardless of the recovery channel.
              */
             $user->tokens()->delete();
-
-            DB::table('password_reset_tokens')
-                ->where('salon_id', $salon->id)
-                ->where('email', $email)
-                ->delete();
 
             return response()->json([
                 'message' => (
@@ -225,64 +314,113 @@ class AuthController extends Controller
         });
     }
 
+    /**
+     * Resolve the public recovery identifier without querying Client.
+     *
+     * @return array{
+     *     channel: string,
+     *     destination: string,
+     *     column: string,
+     *     verified_column: string
+     * }
+     */
+    private function passwordRecoveryIdentity(
+        string $identifier,
+        ?string $phoneCountry
+    ): array {
+        $identifier = trim($identifier);
+
+        if (
+            filter_var(
+                $identifier,
+                FILTER_VALIDATE_EMAIL
+            ) !== false
+        ) {
+            return [
+                'channel' => AuthenticationCode::CHANNEL_EMAIL,
+                'destination' => mb_strtolower($identifier),
+                'column' => 'email_normalized',
+                'verified_column' => 'email_verified_at',
+            ];
+        }
+
+        $region = $phoneCountry !== null
+            ? strtoupper(trim($phoneCountry))
+            : null;
+
+        try {
+            $phone = PhoneNormalizer::normalize(
+                $identifier,
+                $region
+            );
+        } catch (\Throwable) {
+            throw ValidationException::withMessages([
+                'email' => [
+                    'L’identifiant de récupération est invalide.',
+                ],
+            ]);
+        }
+
+        if ($phone === '') {
+            throw ValidationException::withMessages([
+                'email' => [
+                    'L’identifiant de récupération est invalide.',
+                ],
+            ]);
+        }
+
+        return [
+            'channel' => AuthenticationCode::CHANNEL_WHATSAPP,
+            'destination' => $phone,
+            'column' => 'phone_normalized',
+            'verified_column' => 'phone_verified_at',
+        ];
+    }
+
     private function userByEmail(
         int $salonId,
         string $email
     ): ?User {
+        $normalizedEmail = mb_strtolower(
+            trim($email)
+        );
+
+        if ($normalizedEmail === '') {
+            return null;
+        }
+
         return User::query()
             ->where('salon_id', $salonId)
-            ->whereRaw(
-                'LOWER(email) = ?',
-                [mb_strtolower(trim($email))]
+            ->where(
+                'email_normalized',
+                $normalizedEmail
             )
             ->first();
     }
 
-    private function userByClientPhone(
+    private function userByPhone(
         int $salonId,
         string $phone
     ): ?User {
-        $normalizedPhone = PhoneNormalizer::normalize($phone);
+        $normalizedPhone = PhoneNormalizer::normalize(
+            $phone
+        );
 
         if ($normalizedPhone === '') {
             return null;
         }
 
         /*
-         * This compatibility lookup is intentionally scoped to one salon.
-         * A dedicated users.phone_normalized column will replace the
-         * collection scan in the next phase.
+         * User is now the authentication identity source.
+         * Client remains a business profile and must not influence
+         * credential resolution.
          */
-        $clients = Client::query()
-            ->where('salon_id', $salonId)
-            ->get(['id', 'user_id', 'phone'])
-            ->filter(
-                static fn (Client $candidate): bool =>
-                    PhoneNormalizer::normalize(
-                        $candidate->phone
-                    ) === $normalizedPhone
-            )
-            ->values();
-
-        /*
-         * Tant que phone_normalized n'est pas stocké et indexé en base,
-         * plusieurs représentations textuelles d'un même numéro peuvent
-         * coexister. L'authentification doit échouer de manière fermée
-         * lorsqu'un numéro normalisé ne désigne pas exactement un client.
-         */
-        if ($clients->count() !== 1) {
-            return null;
-        }
-
-        $client = $clients->first();
-
-        if (!$client || !$client->user_id) {
-            return null;
-        }
-
         return User::query()
             ->where('salon_id', $salonId)
-            ->whereKey($client->user_id)
+            ->where(
+                'phone_normalized',
+                $normalizedPhone
+            )
             ->first();
     }
 }

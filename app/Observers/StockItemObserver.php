@@ -14,6 +14,7 @@ class StockItemObserver
     {
         if ($stockItem->isDirty('current_stock') && $stockItem->current_stock <= $stockItem->min_stock) {
             Alert::create([
+                'salon_id' => $stockItem->salon_id,
                 'type' => 'stock',
                 'severity' => 'warning',
                 'title' => 'Low Stock Warning',

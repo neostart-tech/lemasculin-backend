@@ -2,29 +2,60 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\EmployeePermission;
 use App\Http\Requests\Employee\StorePermissionRequest;
+use App\Models\Employee;
+use App\Models\EmployeePermission;
+use App\Services\CurrentSalon;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 class PermissionController extends Controller
 {
-    /**
-     * Display a listing of permissions for a specific employee.
-     */
-    public function index(Request $request)
-    {
-        $request->validate(['employee_id' => 'required|exists:employees,id']);
-        return EmployeePermission::where('employee_id', $request->employee_id)->get();
+    public function __construct(
+        private readonly CurrentSalon $currentSalon
+    ) {
     }
 
-    /**
-     * Assign or revoke a permission.
-     */
+    public function index(Request $request)
+    {
+        $salon = $this->currentSalon->forRequest($request);
+
+        $validated = $request->validate([
+            'employee_id' => [
+                'required',
+                'integer',
+                Rule::exists('employees', 'id')
+                    ->where('salon_id', $salon->id),
+            ],
+        ]);
+
+        $employee = Employee::query()
+            ->where('salon_id', $salon->id)
+            ->findOrFail($validated['employee_id']);
+
+        return EmployeePermission::query()
+            ->where('employee_id', $employee->id)
+            ->get();
+    }
+
     public function store(StorePermissionRequest $request)
     {
-        $permission = EmployeePermission::updateOrCreate(
-            ['employee_id' => $request->employee_id, 'permission_name' => $request->permission_name],
-            ['granted' => $request->granted, 'notes' => $request->notes]
+        $salon = $this->currentSalon->forRequest($request);
+        $validated = $request->validated();
+
+        $employee = Employee::query()
+            ->where('salon_id', $salon->id)
+            ->findOrFail($validated['employee_id']);
+
+        $permission = EmployeePermission::query()->updateOrCreate(
+            [
+                'employee_id' => $employee->id,
+                'permission_name' => $validated['permission_name'],
+            ],
+            [
+                'granted' => $validated['granted'],
+                'notes' => $validated['notes'] ?? null,
+            ]
         );
 
         return response()->json($permission, 201);

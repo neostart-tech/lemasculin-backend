@@ -2,8 +2,8 @@
 
 namespace App\Notifications;
 
+use App\Models\Order;
 use Illuminate\Bus\Queueable;
-use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 
@@ -11,19 +11,12 @@ class CommandeTraiteeNotification extends Notification
 {
     use Queueable;
 
-    protected $commande;
-
-    /**
-     * Create a new notification instance.
-     */
-    public function __construct($commande)
-    {
-        $this->commande = $commande;
+    public function __construct(
+        private readonly Order $commande
+    ) {
     }
 
     /**
-     * Get the notification's delivery channels.
-     *
      * @return array<int, string>
      */
     public function via(object $notifiable): array
@@ -31,26 +24,42 @@ class CommandeTraiteeNotification extends Notification
         return ['mail'];
     }
 
-    /**
-     * Get the mail representation of the notification.
-     */
     public function toMail(object $notifiable): MailMessage
     {
-        return (new MailMessage)
-            ->line('The introduction to the notification.')
-            ->action('Notification Action', url('/'))
-            ->line('Thank you for using our application!');
+        $reference = trim(
+            (string) $this->commande->getAttribute('reference')
+        );
+
+        return (new MailMessage())
+            ->subject('Votre commande a été traitée')
+            ->greeting('Bonjour,')
+            ->line(
+                'Votre commande a été prise en charge '
+                .'par notre équipe.'
+            )
+            ->when(
+                $reference !== '',
+                fn (MailMessage $mail) => $mail->line(
+                    'Référence : '.$reference
+                )
+            )
+            ->line(
+                'Vous recevrez une nouvelle information '
+                .'si son état évolue.'
+            );
     }
 
     /**
-     * Get the array representation of the notification.
-     *
      * @return array<string, mixed>
      */
     public function toArray(object $notifiable): array
     {
         return [
-            //
+            'type' => 'order_processed',
+            'order_id' => $this->commande->getKey(),
+            'reference' => $this->commande->getAttribute(
+                'reference'
+            ),
         ];
     }
 }

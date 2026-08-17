@@ -3,48 +3,81 @@
 namespace App\Http\Controllers;
 
 use App\Models\Alert;
+use App\Services\CurrentSalon;
 use Illuminate\Http\Request;
 
 class AlertController extends Controller
 {
-    /**
-     * Display a listing of system alerts.
-     */
+    public function __construct(
+        private readonly CurrentSalon $currentSalon
+    ) {
+    }
+
     public function index(Request $request)
     {
-        $query = Alert::query();
-        
+        $salon = $this->currentSalon->forRequest($request);
+
+        $query = Alert::query()
+            ->where('salon_id', $salon->id);
+
         if ($request->has('unread')) {
             $query->whereNull('read_at');
         }
 
-        return $query->orderByDesc('created_at')->paginate(20);
+        return $query
+            ->orderByDesc('created_at')
+            ->paginate(20);
     }
 
-    /**
-     * Mark an alert as read.
-     */
-    public function markAsRead(Alert $alert)
-    {
-        $alert->update(['read_at' => now()]);
+    public function markAsRead(
+        Request $request,
+        Alert $alert
+    ) {
+        $this->assertSalonAccess($request, $alert);
+
+        $alert->update([
+            'read_at' => now(),
+        ]);
+
         return response()->json($alert);
     }
 
-    /**
-     * Mark all alerts as read.
-     */
-    public function markAllAsRead()
+    public function markAllAsRead(Request $request)
     {
-        Alert::whereNull('read_at')->update(['read_at' => now()]);
-        return response()->json(['message' => 'All alerts marked as read.']);
+        $salon = $this->currentSalon->forRequest($request);
+
+        Alert::query()
+            ->where('salon_id', $salon->id)
+            ->whereNull('read_at')
+            ->update([
+                'read_at' => now(),
+            ]);
+
+        return response()->json([
+            'message' => 'All alerts marked as read.',
+        ]);
     }
 
-    /**
-     * Delete an alert.
-     */
-    public function destroy(Alert $alert)
-    {
+    public function destroy(
+        Request $request,
+        Alert $alert
+    ) {
+        $this->assertSalonAccess($request, $alert);
+
         $alert->delete();
+
         return response()->json(null, 204);
+    }
+
+    private function assertSalonAccess(
+        Request $request,
+        Alert $alert
+    ): void {
+        $salon = $this->currentSalon->forRequest($request);
+
+        abort_unless(
+            (int) $alert->salon_id === (int) $salon->id,
+            404
+        );
     }
 }

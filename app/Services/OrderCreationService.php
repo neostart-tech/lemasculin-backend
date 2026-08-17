@@ -8,6 +8,8 @@ use App\Models\OrderItem;
 use App\Models\Payment;
 use App\Models\StockItem;
 use App\Models\User;
+use App\Payments\PaymentMethod;
+use App\Payments\PaymentProvider;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -31,12 +33,34 @@ class OrderCreationService
         User $user,
         Client $client,
         array $articles,
+        PaymentMethod $paymentMethod,
+        PaymentProvider $paymentProvider,
         int $gatewayId
     ): array {
+        if (!$paymentMethod->requiresProvider()) {
+            throw ValidationException::withMessages([
+                'payment_method' => (
+                    'Ce flux de commande requiert un '
+                    .'moyen de paiement externe.'
+                ),
+            ]);
+        }
+
+        if ($paymentProvider !== PaymentProvider::CASHPAY) {
+            throw ValidationException::withMessages([
+                'payment_provider' => (
+                    'Ce fournisseur de paiement '
+                    ."n'est pas encore disponible."
+                ),
+            ]);
+        }
+
         return DB::transaction(function () use (
             $user,
             $client,
             $articles,
+            $paymentMethod,
+            $paymentProvider,
             $gatewayId
         ): array {
             $salonId = (int) $user->salon_id;
@@ -152,6 +176,7 @@ class OrderCreationService
                 'total_price' => $total,
                 'status' => 'pending',
                 'user_id' => $user->id,
+                'payment_method' => $paymentMethod->value,
             ]);
 
             foreach ($lines as $line) {
@@ -173,7 +198,8 @@ class OrderCreationService
                 'order_id' => $order->id,
                 'amount' => $total,
                 'purpose' => 'full',
-                'payment_method' => 'Semoa',
+                'payment_method' => $paymentMethod->value,
+                'payment_provider' => $paymentProvider->value,
                 'status' => 'pending',
                 'paid_at' => null,
                 'transaction_id' => (

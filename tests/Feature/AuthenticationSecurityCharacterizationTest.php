@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Services\Authentication\AuthenticationCodeService;
+use App\Models\AuthenticationCode;
 use App\Models\Client;
 use App\Models\ClientCategory;
 use App\Models\Salon;
@@ -109,7 +111,7 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
         $this->assertDatabaseCount('personal_access_tokens', 0);
     }
 
-    public function test_linked_client_can_login_with_exact_phone(): void
+    public function test_user_phone_can_login_with_exact_phone(): void
     {
         $user = $this->user(
             $this->leMasculin,
@@ -119,11 +121,13 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
 
         $phone = '+22890112233';
 
-        $this->client(
-            $this->leMasculin,
-            $phone,
-            $user
-        );
+        $user->update([
+            'phone' => $phone,
+        ]);
+
+        $user->forceFill([
+            'phone_verified_at' => now(),
+        ])->save();
 
         $this->postForSalon(
             $this->leMasculin,
@@ -211,11 +215,13 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
             'normalized-phone-password'
         );
 
-        $this->client(
-            $this->leMasculin,
-            '+228 90 44 55 66',
-            $user
-        );
+        $user->update([
+            'phone' => '+228 90 44 55 66',
+        ]);
+
+        $user->forceFill([
+            'phone_verified_at' => now(),
+        ])->save();
 
         $this->postForSalon(
             $this->leMasculin,
@@ -314,12 +320,9 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
             'old-password'
         );
 
-        $token = 'expired-reset-token';
-
-        $this->resetToken(
+        $code = $this->passwordResetCode(
             $user,
-            $token,
-            now()->subMinutes(61)
+            now()->subSecond()
         );
 
         $this->postForSalon(
@@ -327,7 +330,7 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
             '/api/auth/reset-password',
             [
                 'email' => $user->email,
-                'token' => $token,
+                'token' => $code,
                 'password' => 'new-secure-password',
                 'password_confirmation' => 'new-secure-password',
             ]
@@ -339,6 +342,17 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
                 $user->fresh()->password
             )
         );
+
+        $this->assertNotNull(
+            AuthenticationCode::query()
+                ->where('user_id', $user->id)
+                ->where(
+                    'purpose',
+                    AuthenticationCode::PURPOSE_PASSWORD_RESET
+                )
+                ->sole()
+                ->consumed_at
+        );
     }
 
     public function test_reset_password_is_scoped_to_current_salon(): void
@@ -349,19 +363,14 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
             'foreign-old-password'
         );
 
-        $token = 'foreign-salon-reset-token';
-
-        $this->resetToken(
-            $foreignUser,
-            $token
-        );
+        $code = $this->passwordResetCode($foreignUser);
 
         $this->postForSalon(
             $this->leMasculin,
             '/api/auth/reset-password',
             [
                 'email' => $foreignUser->email,
-                'token' => $token,
+                'token' => $code,
                 'password' => 'foreign-new-password',
                 'password_confirmation' => 'foreign-new-password',
             ]
@@ -373,6 +382,13 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
                 $foreignUser->fresh()->password
             )
         );
+
+        $this->assertNull(
+            AuthenticationCode::query()
+                ->where('user_id', $foreignUser->id)
+                ->sole()
+                ->consumed_at
+        );
     }
 
     public function test_reset_password_rejects_weak_password(): void
@@ -383,16 +399,14 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
             'strong-old-password'
         );
 
-        $token = 'weak-password-reset-token';
-
-        $this->resetToken($user, $token);
+        $code = $this->passwordResetCode($user);
 
         $this->postForSalon(
             $this->leMasculin,
             '/api/auth/reset-password',
             [
                 'email' => $user->email,
-                'token' => $token,
+                'token' => $code,
                 'password' => '1234',
                 'password_confirmation' => '1234',
             ]
@@ -405,6 +419,13 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
                 'strong-old-password',
                 $user->fresh()->password
             )
+        );
+
+        $this->assertNull(
+            AuthenticationCode::query()
+                ->where('user_id', $user->id)
+                ->sole()
+                ->consumed_at
         );
     }
 
@@ -419,18 +440,19 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
         $user->createToken('first-device');
         $user->createToken('second-device');
 
-        $this->assertSame(2, $user->tokens()->count());
+        $this->assertSame(
+            2,
+            $user->tokens()->count()
+        );
 
-        $token = 'revoke-session-reset-token';
-
-        $this->resetToken($user, $token);
+        $code = $this->passwordResetCode($user);
 
         $this->postForSalon(
             $this->leMasculin,
             '/api/auth/reset-password',
             [
                 'email' => $user->email,
-                'token' => $token,
+                'token' => $code,
                 'password' => 'token-new-password',
                 'password_confirmation' => 'token-new-password',
             ]
@@ -450,13 +472,11 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
             'single-use-old'
         );
 
-        $token = 'single-use-reset-token';
-
-        $this->resetToken($user, $token);
+        $code = $this->passwordResetCode($user);
 
         $payload = [
             'email' => $user->email,
-            'token' => $token,
+            'token' => $code,
             'password' => 'single-use-new-password',
             'password_confirmation' => 'single-use-new-password',
         ];
@@ -772,13 +792,19 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
         string $role,
         string $password = 'test-password'
     ): User {
-        return User::query()->create([
+        $user = User::query()->create([
             'salon_id' => $salon->id,
             'name' => strtoupper($role).' '.Str::random(8),
             'email' => Str::uuid().'@example.test',
             'password' => Hash::make($password),
             'role' => $role,
         ]);
+
+        $user->forceFill([
+            'email_verified_at' => now(),
+        ])->save();
+
+        return $user->fresh();
     }
 
     private function client(
@@ -798,20 +824,53 @@ class AuthenticationSecurityCharacterizationTest extends TestCase
         ]);
     }
 
-    private function resetToken(
+    private function passwordResetCode(
         User $user,
-        string $plainToken,
-        mixed $createdAt = null
-    ): void {
-        DB::table('password_reset_tokens')->updateOrInsert(
-            [
-                'salon_id' => $user->salon_id,
-                'email' => mb_strtolower($user->email),
-            ],
-            [
-                'token' => Hash::make($plainToken),
-                'created_at' => $createdAt ?? now(),
-            ]
+        mixed $expiresAt = null
+    ): string {
+        $user = $this->verifyEmail($user);
+
+        $plainCode = app(
+            AuthenticationCodeService::class
+        )->issue(
+            $user,
+            AuthenticationCode::CHANNEL_EMAIL,
+            AuthenticationCode::PURPOSE_PASSWORD_RESET,
+            $user->email
         );
+
+        if ($expiresAt !== null) {
+            AuthenticationCode::query()
+                ->where('salon_id', $user->salon_id)
+                ->where('user_id', $user->id)
+                ->where(
+                    'channel',
+                    AuthenticationCode::CHANNEL_EMAIL
+                )
+                ->where(
+                    'purpose',
+                    AuthenticationCode::PURPOSE_PASSWORD_RESET
+                )
+                ->whereNull('consumed_at')
+                ->latest('id')
+                ->firstOrFail()
+                ->forceFill([
+                    'expires_at' => $expiresAt,
+                ])
+                ->save();
+        }
+
+        return $plainCode;
+    }
+
+    private function verifyEmail(User $user): User
+    {
+        if ($user->email_verified_at === null) {
+            $user->forceFill([
+                'email_verified_at' => now(),
+            ])->save();
+        }
+
+        return $user->fresh();
     }
 }

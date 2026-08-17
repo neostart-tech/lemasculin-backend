@@ -50,6 +50,21 @@ class ServiceController extends Controller
     }
 
     /**
+     * Display a service assigned to the current salon.
+     */
+    public function show(Request $request, Service $service)
+    {
+        $salon = $this->currentSalon->forRequest($request);
+
+        abort_unless(
+            (int) $service->salon_id === (int) $salon->id,
+            404
+        );
+
+        return response()->json($service);
+    }
+
+    /**
      * Update a service assigned to the current salon.
      */
     public function update(Request $request, Service $service)

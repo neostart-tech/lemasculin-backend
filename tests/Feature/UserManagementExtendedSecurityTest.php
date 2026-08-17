@@ -588,7 +588,7 @@ class UserManagementExtendedSecurityTest extends TestCase
             ->assertJsonValidationErrors(['active']);
     }
 
-    public function test_duplicate_email_is_rejected(): void
+    public function test_duplicate_email_is_rejected_in_same_salon(): void
     {
         $admin = $this->user(
             $this->leMasculin,
@@ -596,7 +596,7 @@ class UserManagementExtendedSecurityTest extends TestCase
         );
 
         $existing = $this->user(
-            $this->sabEsthetic,
+            $this->leMasculin,
             'staff'
         );
 
@@ -617,6 +617,54 @@ class UserManagementExtendedSecurityTest extends TestCase
         )
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['email']);
+    }
+
+    public function test_duplicate_email_is_allowed_in_other_salon(): void
+    {
+        $admin = $this->user(
+            $this->leMasculin,
+            'admin'
+        );
+
+        $existing = $this->user(
+            $this->sabEsthetic,
+            'staff'
+        );
+
+        Sanctum::actingAs($admin);
+
+        $this->postForSalon(
+            $this->leMasculin,
+            '/api/users',
+            [
+                'name' => 'Cross Salon Email',
+                'email' => $existing->email,
+                'role' => 'staff',
+                'password' => 'cross-salon-email-password',
+                'password_confirmation' => (
+                    'cross-salon-email-password'
+                ),
+            ]
+        )
+            ->assertCreated()
+            ->assertJsonPath(
+                'email',
+                mb_strtolower($existing->email)
+            );
+
+        $this->assertDatabaseHas('users', [
+            'salon_id' => $this->leMasculin->id,
+            'email_normalized' => mb_strtolower(
+                $existing->email
+            ),
+        ]);
+
+        $this->assertDatabaseHas('users', [
+            'salon_id' => $this->sabEsthetic->id,
+            'email_normalized' => mb_strtolower(
+                $existing->email
+            ),
+        ]);
     }
 
     public function test_creation_rejects_password_shorter_than_eight(): void

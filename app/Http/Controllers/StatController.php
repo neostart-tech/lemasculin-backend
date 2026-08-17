@@ -2,23 +2,24 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\CurrentSalon;
 use App\Services\StatService;
 use Illuminate\Http\Request;
 
 class StatController extends Controller
 {
-    private $statService;
-
-    public function __construct(StatService $statService)
-    {
-        $this->statService = $statService;
+    public function __construct(
+        private readonly StatService $statService,
+        private readonly CurrentSalon $currentSalon
+    ) {
     }
 
-    /**
-     * Get summary metrics for the admin interface.
-     */
-    public function dashboard()
+    public function dashboard(Request $request)
     {
-        return response()->json($this->statService->getDashboardSummary());
+        $salon = $this->currentSalon->forRequest($request);
+
+        return response()->json(
+            $this->statService->getDashboardSummary((int) $salon->id)
+        );
     }
 }

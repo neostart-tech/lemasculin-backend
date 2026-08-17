@@ -6,8 +6,11 @@ use App\Models\Salon;
 use App\Models\Service;
 use App\Services\EmployeeAvailabilityService;
 use App\Services\PublicReservationBookingService;
+use App\Support\PhoneNormalizer;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
+use libphonenumber\PhoneNumberUtil;
 
 class PublicReservationController extends Controller
 {
@@ -23,6 +26,34 @@ class PublicReservationController extends Controller
             'time' => 'required|date_format:H:i',
             'nom' => 'required|string|max:255',
             'tel' => 'required|string|max:50',
+            'phone_country' => [
+                'nullable',
+                'string',
+                'size:2',
+                function (
+                    string $attribute,
+                    mixed $value,
+                    \Closure $fail
+                ): void {
+                    if ($value === null || $value === '') {
+                        return;
+                    }
+
+                    if (
+                        !is_string($value)
+                        || !in_array(
+                            strtoupper(trim($value)),
+                            PhoneNumberUtil::getInstance()
+                                ->getSupportedRegions(),
+                            true
+                        )
+                    ) {
+                        $fail(
+                            'Le pays du numéro de téléphone est invalide.'
+                        );
+                    }
+                },
+            ],
             'expert' => [
                 'nullable',
                 'string',
@@ -43,6 +74,22 @@ class PublicReservationController extends Controller
                 },
             ],
         ]);
+
+        if (
+            array_key_exists('phone_country', $validated)
+            && $validated['phone_country'] !== null
+            && $validated['phone_country'] !== ''
+            && PhoneNormalizer::normalize(
+                $validated['tel'],
+                $validated['phone_country']
+            ) === ''
+        ) {
+            throw ValidationException::withMessages([
+                'tel' => [
+                    'Le numéro de téléphone est invalide pour le pays indiqué.',
+                ],
+            ]);
+        }
 
         $reservation = $booking->create($salon, $validated);
 

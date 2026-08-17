@@ -19,4 +19,11 @@ Route::get('/', function () {
 });
 
 // Catch-all for dynamic pages from SitePage
-Route::get('/p/{slug}', [SiteController::class, 'page'])->name('page.show');
+Route::get(
+    '/p/{slug}',
+    [SiteController::class, 'page']
+)
+    ->middleware(
+        \App\Http\Middleware\ResolveSalon::class
+    )
+    ->name('page.show');

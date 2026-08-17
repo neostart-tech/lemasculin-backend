@@ -319,7 +319,7 @@ class PaymentBusinessRulesTest extends TestCase
             'reservation_id' => $this->reservation->id,
             'amount' => 1000,
             'purpose' => 'deposit',
-            'payment_method' => 'Semoa',
+            'payment_method' => 'cash',
             'transaction_id' => 'RULE-'.Str::uuid(),
         ], $overrides);
     }
@@ -334,7 +334,7 @@ class PaymentBusinessRulesTest extends TestCase
             'order_id' => $order->id,
             'amount' => $order->total_price,
             'purpose' => 'full',
-            'payment_method' => 'Semoa',
+            'payment_method' => 'cash',
             'transaction_id' => 'ORDER-'.Str::uuid(),
         ], $overrides);
     }

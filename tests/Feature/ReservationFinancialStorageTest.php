@@ -178,8 +178,22 @@ class ReservationFinancialStorageTest extends TestCase
             base_path('routes/api.php')
         );
 
+        /*
+         * The payment resource declaration may be formatted across several
+         * lines. Assert the supported actions rather than source whitespace.
+         */
         $this->assertStringContainsString(
-            ")->only(['index', 'store', 'show']);",
+            "'payments',",
+            $routes
+        );
+
+        $this->assertStringContainsString(
+            "'App\\Http\\Controllers\\Paiements\\PaiementController'",
+            $routes
+        );
+
+        $this->assertMatchesRegularExpression(
+            "/->only\\(\\s*\\[\\s*'index'\\s*,\\s*'store'\\s*,\\s*'show'\\s*\\]\\s*\\);/",
             $routes
         );
     }

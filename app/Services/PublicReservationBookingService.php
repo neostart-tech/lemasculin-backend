@@ -7,6 +7,7 @@ use App\Models\ClientCategory;
 use App\Models\Reservation;
 use App\Models\Salon;
 use App\Models\Service;
+use App\Support\PhoneNormalizer;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -62,7 +63,10 @@ class PublicReservationBookingService
             }
 
             $defaultCategory = ClientCategory::query()->firstOrCreate(
-                ['name' => 'Standard'],
+                [
+                    'salon_id' => $salon->id,
+                    'name' => 'Standard',
+                ],
                 [
                     'description' => 'Clients réguliers',
                     'discount_percentage' => 0,
@@ -70,18 +74,54 @@ class PublicReservationBookingService
                 ]
             );
 
-            $client = Client::query()->firstOrCreate(
-                [
-                    'salon_id' => $salon->id,
-                    'phone' => $data['tel'],
-                ],
-                [
-                    'first_name' => $data['nom'],
-                    'last_name' => '',
-                    'email' => null,
-                    'client_category_id' => $defaultCategory->id,
-                ]
+            $phoneCountry = (
+                isset($data['phone_country'])
+                && is_string($data['phone_country'])
+            )
+                ? $data['phone_country']
+                : null;
+
+            $phoneNormalized = PhoneNormalizer::normalize(
+                $data['tel'],
+                $phoneCountry
             );
+
+            /*
+             * A canonical phone identity is safe for Client reuse only when
+             * normalization succeeds. Legacy values remain compatible but
+             * deliberately stay outside account-linking identity matching.
+             */
+            if ($phoneNormalized !== '') {
+                $client = Client::query()->firstOrCreate(
+                    [
+                        'salon_id' => $salon->id,
+                        'phone_normalized' => $phoneNormalized,
+                    ],
+                    [
+                        'phone' => $phoneNormalized,
+                        'first_name' => $data['nom'],
+                        'last_name' => '',
+                        'email' => null,
+                        'email_normalized' => null,
+                        'client_category_id' => $defaultCategory->id,
+                    ]
+                );
+            } else {
+                $client = Client::query()->firstOrCreate(
+                    [
+                        'salon_id' => $salon->id,
+                        'phone' => $data['tel'],
+                    ],
+                    [
+                        'phone_normalized' => null,
+                        'first_name' => $data['nom'],
+                        'last_name' => '',
+                        'email' => null,
+                        'email_normalized' => null,
+                        'client_category_id' => $defaultCategory->id,
+                    ]
+                );
+            }
 
             $applicationTimezone = (string) config(
                 'app.timezone',

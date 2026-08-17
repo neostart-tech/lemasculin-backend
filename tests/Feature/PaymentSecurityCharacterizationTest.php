@@ -260,7 +260,7 @@ class PaymentSecurityCharacterizationTest extends TestCase
             'reservation_id' => $this->reservation->id,
             'amount' => 2000,
             'purpose' => 'deposit',
-            'payment_method' => 'Semoa',
+            'payment_method' => 'cash',
         ], $overrides);
     }
 

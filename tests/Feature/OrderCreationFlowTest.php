@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Client;
 use App\Models\ClientCategory;
+use App\Models\Gateway;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Payment;
@@ -62,6 +63,16 @@ class OrderCreationFlowTest extends TestCase
             $this->client->id
         );
 
+        Gateway::query()->create([
+            'semoa_id' => 7,
+            'reference' => 'TEST-CASHPAY-7',
+            'libelle' => 'CashPay test gateway',
+            'methode' => 'test',
+            'psp' => 'CashPay',
+            'logo_url' => null,
+            'actif' => true,
+        ]);
+
         Sanctum::actingAs($this->user);
     }
 
@@ -119,7 +130,14 @@ class OrderCreationFlowTest extends TestCase
         $this->assertSame('full', $payment->purpose);
         $this->assertSame('pending', $payment->status);
         $this->assertNull($payment->paid_at);
-        $this->assertSame('Semoa', $payment->payment_method);
+        $this->assertSame(
+            'tmoney',
+            $payment->payment_method
+        );
+        $this->assertSame(
+            'cashpay',
+            $payment->payment_provider
+        );
         $this->assertStringStartsWith(
             'REMOTE-',
             $payment->transaction_id
@@ -144,14 +162,21 @@ class OrderCreationFlowTest extends TestCase
         );
 
         /*
-         * Dans cette fixture, l'identifiant du second utilisateur
-         * correspond déjà à l'identifiant du client propriétaire
-         * créé dans setUp(). Le contrôleur vulnérable associerait
-         * donc la commande au mauvais client.
+         * Crée explicitement un Client sans lien dont la clé primaire
+         * correspond à users.id. Un contrôleur vulnérable utilisant
+         * Client::find($user->id) pourrait alors sélectionner ce profil,
+         * même si aucun Client n'est lié à l'utilisateur authentifié.
          */
-        $this->assertSame(
-            (int) $otherUser->id,
-            (int) $this->client->id
+        $this->ensureUnrelatedClientAtUserId(
+            $otherUser
+        );
+
+        $this->assertDatabaseMissing(
+            'clients',
+            [
+                'salon_id' => $this->salon->id,
+                'user_id' => $otherUser->id,
+            ]
         );
 
         Sanctum::actingAs($otherUser);
@@ -336,6 +361,278 @@ class OrderCreationFlowTest extends TestCase
             ]);
     }
 
+    public function test_checkout_requires_payment_method(): void
+    {
+        $stock = $this->createStockItem(
+            $this->salon,
+            stock: 10,
+            price: 1000
+        );
+
+        $cashPay = Mockery::mock(
+            CashPayService::class
+        );
+
+        $cashPay->shouldNotReceive(
+            'createOrder'
+        );
+
+        $this->app->instance(
+            CashPayService::class,
+            $cashPay
+        );
+
+        $payload = [
+            'phone' => '+22890000000',
+            'gateway_id' => 7,
+            'payment_provider' => 'cashpay',
+            'articles' => [
+                [
+                    'article_id' => $stock->id,
+                    'quantite' => 1,
+                ],
+            ],
+        ];
+
+        $this->postJson('/api/commandes', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'payment_method',
+            ]);
+
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_checkout_requires_payment_provider(): void
+    {
+        $stock = $this->createStockItem(
+            $this->salon,
+            stock: 10,
+            price: 1000
+        );
+
+        $cashPay = Mockery::mock(
+            CashPayService::class
+        );
+
+        $cashPay->shouldNotReceive(
+            'createOrder'
+        );
+
+        $this->app->instance(
+            CashPayService::class,
+            $cashPay
+        );
+
+        $payload = [
+            'phone' => '+22890000000',
+            'gateway_id' => 7,
+            'payment_method' => 'tmoney',
+            'articles' => [
+                [
+                    'article_id' => $stock->id,
+                    'quantite' => 1,
+                ],
+            ],
+        ];
+
+        $this->postJson('/api/commandes', $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'payment_provider',
+            ]);
+
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_checkout_rejects_unknown_cashpay_gateway(): void
+    {
+        $stock = $this->createStockItem(
+            $this->salon,
+            stock: 10,
+            price: 1000
+        );
+
+        $this->bindCashPayNeverCalled();
+
+        $this->submitOrder(
+            $stock,
+            gatewayId: 999999
+        )
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'gateway_id',
+            ]);
+
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_checkout_rejects_inactive_cashpay_gateway(): void
+    {
+        Gateway::query()
+            ->where('semoa_id', 7)
+            ->update([
+                'actif' => false,
+            ]);
+
+        $stock = $this->createStockItem(
+            $this->salon,
+            stock: 10,
+            price: 1000
+        );
+
+        $this->bindCashPayNeverCalled();
+
+        $this->submitOrder(
+            $stock,
+            gatewayId: 7
+        )
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'gateway_id',
+            ]);
+
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_checkout_rejects_local_gateway_primary_key_when_it_is_not_remote_id(): void
+    {
+        $gateway = Gateway::query()
+            ->where('semoa_id', 7)
+            ->firstOrFail();
+
+        $this->assertNotSame(
+            7,
+            (int) $gateway->id,
+            'La fixture doit distinguer id local et semoa_id distant.'
+        );
+
+        $stock = $this->createStockItem(
+            $this->salon,
+            stock: 10,
+            price: 1000
+        );
+
+        $this->bindCashPayNeverCalled();
+
+        $this->submitOrder(
+            $stock,
+            gatewayId: (int) $gateway->id
+        )
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'gateway_id',
+            ]);
+
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_checkout_rejects_cash_because_remote_initialization_is_required(): void
+    {
+        $stock = $this->createStockItem(
+            $this->salon,
+            stock: 10,
+            price: 1000
+        );
+
+        $cashPay = Mockery::mock(
+            CashPayService::class
+        );
+
+        $cashPay->shouldNotReceive(
+            'createOrder'
+        );
+
+        $this->app->instance(
+            CashPayService::class,
+            $cashPay
+        );
+
+        $this->submitOrder(
+            $stock,
+            paymentMethod: 'cash'
+        )
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'payment_method',
+            ]);
+
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_checkout_rejects_paygate_until_provider_is_implemented(): void
+    {
+        $stock = $this->createStockItem(
+            $this->salon,
+            stock: 10,
+            price: 1000
+        );
+
+        $cashPay = Mockery::mock(
+            CashPayService::class
+        );
+
+        $cashPay->shouldNotReceive(
+            'createOrder'
+        );
+
+        $this->app->instance(
+            CashPayService::class,
+            $cashPay
+        );
+
+        $this->submitOrder(
+            $stock,
+            paymentProvider: 'paygate'
+        )
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'payment_provider',
+            ]);
+
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_flooz_cashpay_checkout_persists_canonical_channel(): void
+    {
+        $stock = $this->createStockItem(
+            $this->salon,
+            stock: 10,
+            price: 1000
+        );
+
+        $this->bindSuccessfulCashPay(
+            reference: 'FLOOZ-'.Str::uuid(),
+            billUrl: 'https://cashpay.example.test/flooz'
+        );
+
+        $this->submitOrder(
+            $stock,
+            paymentMethod: 'flooz'
+        )->assertCreated();
+
+        $payment = Payment::query()
+            ->latest()
+            ->firstOrFail();
+
+        $this->assertSame(
+            'flooz',
+            $payment->payment_method
+        );
+
+        $this->assertSame(
+            'cashpay',
+            $payment->payment_provider
+        );
+    }
+
     public function test_order_resource_uses_current_model_fields(): void
     {
         $stock = $this->createStockItem(
@@ -411,11 +708,16 @@ class OrderCreationFlowTest extends TestCase
 
     private function submitOrder(
         StockItem $stock,
-        int $quantity = 1
+        int $quantity = 1,
+        string $paymentMethod = 'tmoney',
+        string $paymentProvider = 'cashpay',
+        int $gatewayId = 7
     ) {
         return $this->postJson('/api/commandes', [
             'phone' => '+22890000000',
-            'gateway_id' => 7,
+            'gateway_id' => $gatewayId,
+            'payment_method' => $paymentMethod,
+            'payment_provider' => $paymentProvider,
             'articles' => [
                 [
                     'article_id' => $stock->id,

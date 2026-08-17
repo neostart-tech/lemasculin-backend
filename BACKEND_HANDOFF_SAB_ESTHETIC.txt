@@ -1,0 +1,439 @@
+BACKEND HANDOFF - SAB ESTHETIC / LE MASCULIN
+===========================================
+
+Date de validation finale : 17 août 2026
+Branche de travail : feature/authentication-foundation-hardening
+HEAD de base avant commit final : 4f7add94f82c3b3cde110a2984944b7c70403dfc
+Framework : Laravel 12.55.1
+PHP : 8.3.6
+Base de développement : MySQL / lemasculindb
+
+1. OBJET DE LA LIVRAISON
+------------------------
+
+Ce backend Laravel mutualise désormais Le Masculin et Sab Esthetic sur une
+même application tout en conservant une isolation stricte des données,
+règles métier et accès par salon.
+
+Le travail de finalisation a porté principalement sur :
+- l'isolation multi-salon ;
+- l'authentification et la gestion des identités ;
+- les réservations et la disponibilité multi-employés ;
+- les acomptes et le décalage de réservation ;
+- le paiement et l'abstraction des fournisseurs ;
+- les notifications transactionnelles ;
+- la robustesse, la sécurité, les migrations et les tests ;
+- le nettoyage du code mort et des artefacts temporaires.
+
+2. ARCHITECTURE MULTI-SALON
+---------------------------
+
+Le contexte de salon repose sur :
+- le modèle Salon ;
+- le middleware ResolveSalon ;
+- le service CurrentSalon ;
+- la colonne salon_id dans les ressources concernées.
+
+Règles principales :
+- un utilisateur authentifié reste rattaché à son propre salon ;
+- un header X-Salon-Slug ne peut pas déplacer un utilisateur authentifié
+  vers un autre salon ;
+- un slug de salon explicite inconnu échoue en mode fermé ;
+- lorsqu'aucun salon n'est explicitement fourni, le comportement historique
+  peut encore utiliser Le Masculin comme salon par défaut ;
+- salon_id reste interne et est masqué dans les réponses JSON concernées.
+
+L'isolation couvre notamment :
+- users ;
+- clients ;
+- employees ;
+- services ;
+- reservations ;
+- stock_items ;
+- client_categories ;
+- alerts ;
+- product_categories ;
+- service_categories ;
+- subscription_plans ;
+- posts ;
+- testimonials ;
+- site_pages ;
+- site_settings.
+
+Les anciennes données de catalogue, contenu et configuration ont été
+rattachées uniquement au salon Le Masculin. Elles n'ont pas été copiées
+automatiquement vers Sab Esthetic.
+
+3. AUTHENTIFICATION ET IDENTITES
+--------------------------------
+
+Le backend dispose maintenant d'une fondation d'authentification renforcée.
+
+Fonctionnalités principales :
+- connexion par email vérifié ;
+- connexion par téléphone vérifié ;
+- normalisation des emails ;
+- normalisation internationale des numéros de téléphone au format E.164 ;
+- vérification du téléphone ;
+- inscription publique ;
+- vérification d'inscription par OTP ;
+- récupération de mot de passe par OTP ;
+- changement sécurisé d'email ;
+- changement sécurisé de téléphone ;
+- invalidation des sessions/tokens lors des changements sensibles ;
+- limitation de débit sur les flux sensibles ;
+- protection contre les collisions d'identités entre salons.
+
+Les OTP peuvent être acheminés par :
+- email ;
+- WhatsApp.
+
+Les codes sont stockés sous forme hachée et sont protégés contre :
+- la réutilisation ;
+- le dépassement du nombre d'essais ;
+- la réutilisation après expiration ;
+- le contournement du cooldown de renvoi ;
+- les changements de destination ;
+- les collisions inter-salons ;
+- plusieurs scénarios concurrents.
+
+4. RESERVATIONS ET DISPONIBILITES
+---------------------------------
+
+La disponibilité des créneaux tient maintenant compte des employés.
+
+Chaque employé peut posséder :
+- des services réalisables ;
+- des horaires de travail ;
+- des indisponibilités.
+
+Pour un service donné, la capacité d'un créneau dépend du nombre d'employés :
+- actifs ;
+- rattachés au bon salon ;
+- compétents pour le service ;
+- présents selon leurs horaires ;
+- non indisponibles ;
+- non déjà occupés par une réservation incompatible.
+
+La création de réservation publique utilise cette disponibilité réelle et
+ne crée plus d'employé de secours artificiel.
+
+5. ACOMPTES ET DECALAGE DE RESERVATION
+--------------------------------------
+
+Le montant d'acompte est configurable par salon.
+
+Chaque réservation conserve un snapshot du montant d'acompte requis afin
+qu'une modification ultérieure de la configuration du salon ne modifie pas
+les réservations déjà créées.
+
+Le client connecté peut consulter ses réservations.
+
+Une réservation peut être décalée gratuitement une seule fois par le client
+si elle est prévue strictement à plus de 24 heures.
+
+Cette règle est :
+- appliquée côté backend ;
+- isolée par salon ;
+- protégée contre les réservations appartenant à un autre client ;
+- protégée contre les créneaux indisponibles ;
+- testée.
+
+Les opérations d'administration conservent leurs propres règles et ne
+consomment pas le décalage gratuit du client.
+
+6. PAIEMENTS
+------------
+
+Les moyens de paiement métier canoniques sont :
+- cash ;
+- tmoney ;
+- flooz.
+
+Les fournisseurs de paiement sont séparés du moyen de paiement.
+
+Champ payment_provider :
+- null pour un paiement cash ;
+- cashpay pour CashPay ;
+- paygate réservé à la future implémentation PayGate.
+
+Une abstraction fournisseur a été ajoutée :
+- PaymentProviderInterface ;
+- PaymentProviderResolver ;
+- objets de requête/résultat d'initialisation ;
+- CashPayPaymentProvider.
+
+PayGate est volontairement déclaré comme non supporté tant qu'un adaptateur
+officiel n'a pas été implémenté avec la documentation et les identifiants
+fournisseur appropriés.
+
+Durcissements réalisés :
+- validation des combinaisons moyen/fournisseur ;
+- validation des gateways CashPay ;
+- synchronisation du catalogue CashPay ;
+- fallback sur catalogue local actif lorsque le fournisseur est
+  temporairement indisponible ;
+- timeouts HTTP explicites ;
+- aucun retry HTTP automatique sur l'initialisation de paiement ;
+- appels fournisseur effectués hors transaction SQL ;
+- validation du callback JWT ;
+- comparaison exacte des montants ;
+- règlement idempotent ;
+- protections de concurrence ;
+- contrôle du salon, client, commande ou réservation ;
+- prévention des surpaiements ;
+- règlement transactionnel des commandes et réservations.
+
+7. NOTIFICATIONS TRANSACTIONNELLES
+----------------------------------
+
+Les notifications métier importantes passent maintenant par un outbox
+transactionnel.
+
+Principes :
+- l'entrée d'outbox est créée dans la même transaction que l'opération
+  métier ;
+- la livraison externe est effectuée hors transaction ;
+- déduplication ;
+- retries contrôlés ;
+- récupération des traitements bloqués ;
+- limite du nombre de tentatives ;
+- erreurs externes non exposées telles quelles ;
+- support email et WhatsApp.
+
+Commande :
+php artisan business-notifications:process --limit=50
+
+Le scheduler lance cette commande toutes les minutes.
+
+Aucune classe applicative n'implémente actuellement ShouldQueue.
+Un worker queue n'est donc pas requis par ces notifications dans l'état
+actuel du code. La base contient néanmoins les tables runtime de queue.
+
+8. WHATSAPP
+-----------
+
+L'intégration WhatsApp repose sur une interface fournisseur et une
+implémentation MetaWhatsAppProvider.
+
+Protections principales :
+- endpoint HTTPS imposé ;
+- contrôle de l'hôte ;
+- contrôle du chemin, du port, de la version Graph API et de l'identifiant
+  du numéro ;
+- validation des destinataires ;
+- absence de token dans l'URL ou le payload ;
+- erreurs fournisseur remplacées par des erreurs génériques ;
+- timeouts de connexion et de requête configurables.
+
+9. DONNEES ET MIGRATIONS
+------------------------
+
+Les migrations finales ont été appliquées avec succès sur la base de
+développement.
+
+Dernier batch appliqué : batch 32.
+
+Migrations finales principales :
+- 2026_08_14_150000_create_runtime_infrastructure_tables
+- 2026_08_17_080000_scope_client_categories_and_alerts_by_salon
+- 2026_08_17_084500_scope_catalog_resources_by_salon
+- 2026_08_17_085000_scope_site_content_by_salon
+
+Postflight de migration :
+- aucun salon_id NULL sur les domaines vérifiés ;
+- aucun mismatch client / catégorie client ;
+- aucun mismatch abonnement / forfait ;
+- aucune migration Pending ;
+- tables jobs, job_batches, failed_jobs présentes ;
+- tables cache, cache_locks et sessions présentes.
+
+Répartition historique vérifiée après migration :
+- product_categories : 8 lignes sur Le Masculin ;
+- service_categories : 6 lignes sur Le Masculin ;
+- subscription_plans : vide ;
+- posts : 1 ligne sur Le Masculin ;
+- testimonials : 1 ligne sur Le Masculin ;
+- site_pages : vide ;
+- site_settings : 26 lignes sur Le Masculin.
+
+Aucun contenu historique de ces domaines n'a été cloné vers Sab Esthetic.
+
+10. NETTOYAGE DU CODE
+---------------------
+
+Code mort ou historique supprimé :
+- ancien app/Http/Controllers/PaymentController.php ;
+- ancien app/Http/Controllers/reservations/ReservationController.php ;
+- contrôleur vide imbriqué commandes/commandes ;
+- ancien PaymentObserver non utilisé ;
+- plusieurs anciennes notifications non utilisées.
+
+Les notifications encore actives ont été nettoyées afin de supprimer :
+- placeholders Laravel ;
+- URLs inventées ;
+- contenu technique non destiné aux utilisateurs.
+
+Le nettoyage final a également supprimé les sauvegardes intermédiaires,
+audits, preflights et rapports temporaires présents dans le worktree.
+
+11. TESTS ET VALIDATION FINALE
+------------------------------
+
+Validation finale du 17 août 2026 :
+
+- git diff --check : OK
+- syntaxe PHP : 180 fichiers modifiés/nouveaux vérifiés, OK
+- composer validate : OK
+- migrations : aucune Pending
+- intégrité DB multi-salon : OK
+- intégrité des actions de routes : OK
+- scheduler outbox : OK
+- scan de secrets manifestes : aucun résultat bloquant
+- .env : ignoré et non suivi par Git
+- suite complète Laravel :
+  749 tests passés
+  5007 assertions
+  0 échec
+  durée observée : 386.52 s
+
+La suite inclut notamment des tests :
+- unitaires ;
+- fonctionnels ;
+- multi-salon ;
+- d'autorisation ;
+- d'authentification ;
+- d'OTP ;
+- de récupération de compte ;
+- de concurrence ;
+- de paiement ;
+- de settlement ;
+- de réservation ;
+- de disponibilité employés ;
+- de migrations ;
+- de notifications/outbox ;
+- de sécurité WhatsApp ;
+- de compatibilité de routes.
+
+12. AUDIT DE DEPENDANCES
+------------------------
+
+composer audit --locked --format=plain n'a pas pu être vérifié lors de la
+validation finale à cause d'un timeout DNS/réseau vers Packagist
+(curl error 28).
+
+Cette situation ne doit pas être interprétée comme une absence de
+vulnérabilités.
+
+L'audit doit être relancé avec une connexion réseau fonctionnelle avant
+mise en production ou fusion finale si possible.
+
+13. CONFIGURATION DE DEPLOIEMENT
+--------------------------------
+
+En production :
+- APP_ENV=production
+- APP_DEBUG=false
+
+La configuration d'exemple conserve des valeurs de développement :
+- APP_ENV=local
+- APP_DEBUG=true
+- SESSION_DRIVER=database
+- QUEUE_CONNECTION=database
+- CACHE_STORE=database
+
+Timeouts ajoutés :
+- CASHPAY_CONNECT_TIMEOUT=5
+- CASHPAY_TIMEOUT=15
+- WHATSAPP_CONNECT_TIMEOUT=5
+- WHATSAPP_TIMEOUT=15
+
+Les credentials et secrets doivent uniquement être fournis via
+l'environnement de déploiement.
+
+14. COMMANDES DE DEPLOIEMENT IMPORTANTES
+----------------------------------------
+
+Après déploiement du code et configuration du .env :
+
+composer install --no-dev --optimize-autoloader
+php artisan migrate --force
+php artisan config:cache
+php artisan route:cache
+
+Le lien public des fichiers n'est pas présent dans l'environnement de
+développement validé. Exécuter au déploiement si nécessaire :
+
+php artisan storage:link
+
+Le scheduler Laravel doit être déclenché par le système toutes les minutes,
+par exemple via cron :
+
+* * * * * cd /chemin/du/projet && php artisan schedule:run >> /dev/null 2>&1
+
+Cela est requis pour le traitement régulier du business notification outbox.
+
+15. COMPATIBILITE ET DECISIONS
+------------------------------
+
+Décisions importantes conservées :
+- ne pas modifier inutilement les formats de réponse publics ;
+- masquer salon_id lorsque celui-ci est interne ;
+- conserver les routes existantes lorsqu'elles font partie du contrat
+  frontend ;
+- utiliser le salon authentifié comme autorité pour les requêtes protégées ;
+- ne pas dupliquer automatiquement le contenu historique Le Masculin dans
+  Sab Esthetic ;
+- laisser l'ancienne table products hors du nouveau tenant scoping car le
+  checkout actif utilise StockItem ;
+- conserver PayGate hors service tant que son intégration réelle n'est pas
+  disponible ;
+- effectuer les appels réseau hors transactions SQL ;
+- préférer des erreurs génériques aux messages bruts de fournisseurs.
+
+16. POINTS HORS PERIMETRE / RESTANTS
+------------------------------------
+
+Les points suivants ne constituent pas des échecs de la livraison actuelle :
+
+1. PayGate
+   L'énumération/fondation existe, mais l'adaptateur réel n'est pas
+   implémenté faute de documentation et de credentials officiels.
+
+2. Audit Composer
+   A relancer lorsque l'accès Packagist/DNS fonctionne.
+
+3. public/storage
+   Le lien symbolique devra être créé au déploiement avec
+   php artisan storage:link.
+
+4. Données Sab Esthetic de contenu/configuration
+   Les données historiques Le Masculin n'ont volontairement pas été
+   copiées. Les contenus, réglages et catalogues propres à Sab Esthetic
+   doivent être configurés explicitement.
+
+5. Production
+   Les migrations ont été validées et appliquées sur la base de
+   développement, pas sur la base de production.
+
+17. ETAT DE LIVRAISON
+---------------------
+
+Etat fonctionnel :
+- backend multi-salon opérationnel ;
+- isolation des domaines vérifiés ;
+- authentification renforcée ;
+- réservations multi-employés opérationnelles ;
+- acomptes et décalage client opérationnels ;
+- paiement CashPay sécurisé et abstrait ;
+- notifications transactionnelles opérationnelles ;
+- migrations de développement appliquées ;
+- suite complète de tests verte.
+
+Etat Git au moment de cette passation :
+- branche : feature/authentication-foundation-hardening ;
+- HEAD de base avant commit final :
+  4f7add94f82c3b3cde110a2984944b7c70403dfc ;
+- commit final : à obtenir avec `git rev-parse HEAD` après création du commit.
+
+Aucun merge vers main ne doit être effectué automatiquement.

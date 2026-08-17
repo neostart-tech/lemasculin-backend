@@ -2,14 +2,29 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
 
 class ClientCategory extends Model
 {
     use HasFactory;
 
-    protected $fillable = ['name', 'description', 'color', 'discount_percentage'];
+    protected $fillable = [
+        'salon_id',
+        'name',
+        'description',
+        'color',
+        'discount_percentage',
+    ];
+
+    protected $hidden = [
+        'salon_id',
+    ];
+
+    public function salon()
+    {
+        return $this->belongsTo(Salon::class);
+    }
 
     public function clients()
     {

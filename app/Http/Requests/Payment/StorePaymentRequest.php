@@ -2,6 +2,8 @@
 
 namespace App\Http\Requests\Payment;
 
+use App\Payments\PaymentMethod;
+use App\Payments\PaymentProvider;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -64,7 +66,28 @@ class StorePaymentRequest extends FormRequest
             'payment_method' => [
                 'required',
                 'string',
-                'max:50',
+                Rule::enum(PaymentMethod::class),
+            ],
+            'payment_provider' => [
+                Rule::requiredIf(
+                    fn (): bool => in_array(
+                        $this->input('payment_method'),
+                        [
+                            PaymentMethod::TMONEY->value,
+                            PaymentMethod::FLOOZ->value,
+                        ],
+                        true
+                    )
+                ),
+                Rule::prohibitedIf(
+                    fn (): bool => (
+                        $this->input('payment_method')
+                        === PaymentMethod::CASH->value
+                    )
+                ),
+                'nullable',
+                'string',
+                Rule::enum(PaymentProvider::class),
             ],
             'status' => [
                 'prohibited',

@@ -44,6 +44,20 @@ return [
         'login'         => env('CASHPAY_LOGIN'),
         'apikey'        => env('CASHPAY_API_KEY'),
         'apireference'  => env('CASHPAY_API_REFERENCE'),
+
+        /*
+         * Bound every provider call. A remote outage must not leave a PHP
+         * worker waiting indefinitely.
+         */
+        'connect_timeout' => (int) env(
+            'CASHPAY_CONNECT_TIMEOUT',
+            5
+        ),
+        'timeout' => (int) env(
+            'CASHPAY_TIMEOUT',
+            15
+        ),
+
         'redirect_url'  => env('APP_URL'),
     ],
 

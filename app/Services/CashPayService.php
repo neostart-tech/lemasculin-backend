@@ -3,8 +3,10 @@
 namespace App\Services;
 
 use App\Models\Gateway;
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\DB;
 
 class CashPayService
 {
@@ -14,15 +16,48 @@ class CashPayService
     private function getAccessToken(): string
     {
         return Cache::remember('semoa_token', 3500, function () {
-            $res = Http::post(config('services.cashpay.url') . '/auth', [
+            $res = $this->http()->post(
+                config('services.cashpay.url') . '/auth',
+                [
                 'username' => config('services.cashpay.username'),
                 'password' => config('services.cashpay.password'),
                 'client_id' => config('services.cashpay.client_id'),
-                'client_secret' => config('services.cashpay.client_secret'),
-            ])->throw()->json();
+                    'client_secret' => config(
+                        'services.cashpay.client_secret'
+                    ),
+                ]
+            )->throw()->json();
 
             return $res['access_token'];
         });
+    }
+
+    /**
+     * Build a bounded HTTP request for every CashPay call.
+     *
+     * No automatic retry is configured here. In particular, order creation
+     * must not be replayed unless CashPay documents an idempotency contract.
+     */
+    private function http(): PendingRequest
+    {
+        $connectTimeout = max(
+            1,
+            (int) config(
+                'services.cashpay.connect_timeout',
+                5
+            )
+        );
+
+        $timeout = max(
+            $connectTimeout,
+            (int) config(
+                'services.cashpay.timeout',
+                15
+            )
+        );
+
+        return Http::connectTimeout($connectTimeout)
+            ->timeout($timeout);
     }
 
     /**
@@ -59,7 +94,7 @@ class CashPayService
             "redirect_url" => config('services.cashpay.redirect_url') . '/payment/return',
         ];
 
-        return Http::withHeaders($this->signedHeaders())
+        return $this->http()->withHeaders($this->signedHeaders())
             ->post(config('services.cashpay.url') . '/orders', $payload)
             ->throw()
             ->json();
@@ -67,7 +102,7 @@ class CashPayService
 
     public function getlistOrders()
     {
-        return Http::withHeaders($this->signedHeaders())
+        return $this->http()->withHeaders($this->signedHeaders())
             ->get(config('services.cashpay.url') . '/orders')
             ->throw()
             ->json();
@@ -78,7 +113,7 @@ class CashPayService
      */
     public function getGateways()
     {
-        return Http::withHeaders($this->signedHeaders())
+        return $this->http()->withHeaders($this->signedHeaders())
             ->get(config('services.cashpay.url') . '/gateways')
             ->throw()
             ->json();
@@ -88,20 +123,28 @@ class CashPayService
     {
         $gateways = $this->getGateways();
 
-        foreach ($gateways as $gateway) {
-            Gateway::updateOrCreate(
-                [
-                    'semoa_id' => $gateway['id'],
-                ],
-                [
-                    'reference' => $gateway['reference'],
-                    'libelle' => $gateway['libelle'],
-                    'methode' => $gateway['methode'],
-                    'psp' => $gateway['psp']['libelle'] ?? null,
-                    'logo_url' => $gateway['psp']['logo_url'] ?? null,
-                    'actif' => true,
-                ]
-            );
-        }
+        DB::transaction(function () use ($gateways): void {
+            Gateway::query()->update([
+                'actif' => false,
+            ]);
+
+            foreach ($gateways as $gateway) {
+                Gateway::updateOrCreate(
+                    [
+                        'semoa_id' => $gateway['id'],
+                    ],
+                    [
+                        'reference' => $gateway['reference'],
+                        'libelle' => $gateway['libelle'],
+                        'methode' => $gateway['methode'],
+                        'psp' => $gateway['psp']['libelle'] ?? null,
+                        'logo_url' => (
+                            $gateway['psp']['logo_url'] ?? null
+                        ),
+                        'actif' => true,
+                    ]
+                );
+            }
+        });
     }
 }

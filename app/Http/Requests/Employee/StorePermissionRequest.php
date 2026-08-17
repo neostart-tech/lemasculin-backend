@@ -3,27 +3,29 @@
 namespace App\Http\Requests\Employee;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class StorePermissionRequest extends FormRequest
 {
-    /**
-     * Determine if the user is authorized to make this request.
-     */
     public function authorize(): bool
     {
         return true;
     }
 
-    /**
-     * Get the validation rules that apply to the request.
-     */
     public function rules(): array
     {
+        $salonId = (int) $this->user()->salon_id;
+
         return [
-            'employee_id' => 'required|exists:employees,id',
-            'permission_name' => 'required|string|max:255',
-            'granted' => 'required|boolean',
-            'notes' => 'nullable|string'
+            'employee_id' => [
+                'required',
+                'integer',
+                Rule::exists('employees', 'id')
+                    ->where('salon_id', $salonId),
+            ],
+            'permission_name' => ['required', 'string', 'max:255'],
+            'granted' => ['required', 'boolean'],
+            'notes' => ['nullable', 'string'],
         ];
     }
 }

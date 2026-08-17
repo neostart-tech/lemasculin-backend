@@ -45,9 +45,14 @@ class ResolveSalon
                 ->where('is_active', true)
                 ->first();
 
-            if ($salon) {
-                return $salon;
-            }
+            /*
+             * An explicitly supplied tenant identifier must fail closed.
+             * Falling back to another salon would make a caller believe that
+             * the request was executed inside a tenant that does not exist.
+             */
+            abort_unless($salon !== null, 404);
+
+            return $salon;
         }
 
         $host = strtolower($request->getHost());

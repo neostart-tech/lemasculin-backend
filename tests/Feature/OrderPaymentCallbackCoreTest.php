@@ -6,6 +6,7 @@ use App\Models\Client;
 use App\Models\ClientCategory;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\NotificationOutbox;
 use App\Models\Payment;
 use App\Models\Salon;
 use App\Models\StockItem;
@@ -305,6 +306,290 @@ class OrderPaymentCallbackCoreTest extends TestCase
         ]);
 
         return [$order, $stockItem, $payment];
+    }
+
+    public function test_paid_order_creates_customer_email_outbox(): void
+    {
+        [$order, $stock, $payment] =
+            $this->orderScenario(
+                stock: 10,
+                quantity: 2
+            );
+
+        $this->paidCallback($payment)
+            ->assertOk();
+
+        $entry = NotificationOutbox::query()
+            ->where('aggregate_type', 'order')
+            ->where('aggregate_id', (string) $order->id)
+            ->where('channel', 'email')
+            ->firstOrFail();
+
+        $this->assertSame(
+            (int) $this->salon->id,
+            (int) $entry->salon_id
+        );
+        $this->assertSame(
+            'order.paid',
+            $entry->event_type
+        );
+        $this->assertSame(
+            'user',
+            $entry->recipient_type
+        );
+        $this->assertSame(
+            (string) $this->clientUser->id,
+            $entry->recipient_id
+        );
+        $this->assertSame(
+            $this->clientUser->email_normalized,
+            $entry->destination
+        );
+        $this->assertSame(
+            "order:{$order->id}:customer:email",
+            $entry->deduplication_key
+        );
+
+        $this->assertSame(
+            (string) $order->id,
+            (string) data_get(
+                $entry->payload,
+                'order_id'
+            )
+        );
+        $this->assertSame(
+            (string) $payment->id,
+            (string) data_get(
+                $entry->payload,
+                'payment_id'
+            )
+        );
+        $this->assertSame(
+            $order->reference,
+            data_get(
+                $entry->payload,
+                'reference'
+            )
+        );
+        $this->assertSame(
+            '2000.00',
+            (string) data_get(
+                $entry->payload,
+                'total_price'
+            )
+        );
+
+        $stock->refresh();
+        $this->assertSame(8, $stock->current_stock);
+    }
+
+    public function test_paid_order_creates_whatsapp_outbox_when_user_has_phone(): void
+    {
+        $this->clientUser->phone = '+22890123456';
+        $this->clientUser->save();
+
+        [$order, $stock, $payment] =
+            $this->orderScenario(
+                stock: 10,
+                quantity: 1
+            );
+
+        $this->paidCallback($payment)
+            ->assertOk();
+
+        $entries = NotificationOutbox::query()
+            ->where('aggregate_type', 'order')
+            ->where('aggregate_id', (string) $order->id)
+            ->get();
+
+        $this->assertCount(2, $entries);
+
+        $whatsapp = $entries->firstWhere(
+            'channel',
+            'whatsapp'
+        );
+
+        $this->assertNotNull($whatsapp);
+        $this->assertSame(
+            '+22890123456',
+            $whatsapp->destination
+        );
+        $this->assertSame(
+            "order:{$order->id}:customer:whatsapp",
+            $whatsapp->deduplication_key
+        );
+
+        $stock->refresh();
+        $this->assertSame(9, $stock->current_stock);
+    }
+
+    public function test_paid_order_callback_replay_does_not_duplicate_outbox(): void
+    {
+        [$order, $stock, $payment] =
+            $this->orderScenario(
+                stock: 10,
+                quantity: 1
+            );
+
+        $this->paidCallback($payment)
+            ->assertOk();
+
+        $this->paidCallback($payment->fresh())
+            ->assertOk();
+
+        $this->assertSame(
+            1,
+            NotificationOutbox::query()
+                ->where('aggregate_type', 'order')
+                ->where(
+                    'aggregate_id',
+                    (string) $order->id
+                )
+                ->where('channel', 'email')
+                ->count()
+        );
+
+        $stock->refresh();
+        $this->assertSame(9, $stock->current_stock);
+    }
+
+    public function test_failed_order_callback_creates_no_customer_outbox(): void
+    {
+        [$order, $stock, $payment] =
+            $this->orderScenario(
+                stock: 10,
+                quantity: 1
+            );
+
+        $this->sendCallback(
+            $payment,
+            'Failed'
+        )->assertOk();
+
+        $this->assertSame(
+            0,
+            NotificationOutbox::query()
+                ->where('aggregate_type', 'order')
+                ->where(
+                    'aggregate_id',
+                    (string) $order->id
+                )
+                ->count()
+        );
+
+        $stock->refresh();
+        $this->assertSame(10, $stock->current_stock);
+    }
+
+    public function test_outbox_failure_rolls_back_order_payment_stock_and_order_atomically(): void
+    {
+        [$order, $stock, $payment] =
+            $this->orderScenario(
+                stock: 10,
+                quantity: 2
+            );
+
+        $writer = \Mockery::mock(
+            \App\Services\Notifications\BusinessNotificationOutboxWriter::class
+        );
+
+        $writer
+            ->shouldReceive('recordOrderPaid')
+            ->once()
+            ->andThrow(
+                new \RuntimeException(
+                    'forced order outbox failure'
+                )
+            );
+
+        app()->instance(
+            \App\Services\Notifications\BusinessNotificationOutboxWriter::class,
+            $writer
+        );
+
+        try {
+            app(
+                \App\Services\OrderPaymentSettlementService::class
+            )->markPaid($payment);
+
+            $this->fail(
+                'Le settlement commande devait échouer.'
+            );
+        } catch (\RuntimeException $exception) {
+            $this->assertSame(
+                'forced order outbox failure',
+                $exception->getMessage()
+            );
+        }
+
+        $payment->refresh();
+        $order->refresh();
+        $stock->refresh();
+
+        $this->assertSame(
+            'pending',
+            $payment->status
+        );
+        $this->assertNull(
+            $payment->paid_at
+        );
+        $this->assertSame(
+            'pending',
+            $order->status
+        );
+        $this->assertSame(
+            10,
+            $stock->current_stock
+        );
+        $this->assertSame(
+            0,
+            NotificationOutbox::query()
+                ->where(
+                    'aggregate_type',
+                    'order'
+                )
+                ->where(
+                    'aggregate_id',
+                    (string) $order->id
+                )
+                ->count()
+        );
+    }
+
+    public function test_paid_order_customer_confirmation_is_not_sent_directly_from_callback(): void
+    {
+        \Illuminate\Support\Facades\Notification::fake();
+
+        [$order, $stock, $payment] =
+            $this->orderScenario(
+                stock: 10,
+                quantity: 1
+            );
+
+        $this->paidCallback($payment)
+            ->assertOk();
+
+        $this->assertDatabaseHas(
+            'notification_outbox',
+            [
+                'aggregate_type' => 'order',
+                'aggregate_id' => (string) $order->id,
+                'channel' => 'email',
+                'status' => 'pending',
+            ]
+        );
+
+        \Illuminate\Support\Facades\Notification::assertNotSentTo(
+            $this->clientUser,
+            \App\Notifications\CommandeTermineeNotification::class
+        );
+
+        $stock->refresh();
+
+        $this->assertSame(
+            9,
+            $stock->current_stock
+        );
     }
 
     private function paidCallback(Payment $payment)

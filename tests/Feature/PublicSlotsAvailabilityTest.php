@@ -54,7 +54,10 @@ class PublicSlotsAvailabilityTest extends TestCase
         ]);
 
         $category = ClientCategory::query()->firstOrCreate(
-            ['name' => 'Standard'],
+            [
+                'salon_id' => $this->salon->id,
+                'name' => 'Standard',
+            ],
             [
                 'description' => 'Clients réguliers',
                 'discount_percentage' => 0,

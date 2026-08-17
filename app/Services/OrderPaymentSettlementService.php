@@ -7,11 +7,17 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Payment;
 use App\Models\StockItem;
+use App\Services\Notifications\BusinessNotificationOutboxWriter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class OrderPaymentSettlementService
 {
+    public function __construct(
+        private readonly BusinessNotificationOutboxWriter $outbox
+    ) {
+    }
+
     /**
      * @return array{
      *     payment: Payment,
@@ -65,6 +71,11 @@ class OrderPaymentSettlementService
 
             $order->status = 'paid';
             $order->save();
+
+            $this->outbox->recordOrderPaid(
+                $lockedPayment,
+                $order
+            );
 
             return [
                 'payment' => $lockedPayment->fresh(),
