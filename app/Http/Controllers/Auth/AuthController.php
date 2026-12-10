@@ -3,133 +3,119 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
 use App\Models\User;
+use App\Support\Api;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
-    /**
-     * Authenticate a user and return a token.
-     */
+    private const BAD = 'Adresse e-mail, numéro ou mot de passe incorrect.';
+
     public function login(Request $request)
     {
-        $request->validate([
-            'email' => 'required',
-            'password' => 'required',
-            'device_name' => 'required'
+        $data = $request->validate([
+            'email' => ['nullable', 'string', 'max:190', 'required_without:phone'],
+            'phone' => ['nullable', 'string', 'max:40', 'required_without:email'],
+            'password' => ['required', 'string', 'max:200'],
+            'audience' => ['nullable', 'in:client,staff'],
+            'device_name' => ['nullable', 'string', 'max:100'],
         ]);
 
-        $login = $request->email;
         $user = null;
+        if (! empty($data['email'])) {
+            $user = User::where('email', mb_strtolower(trim($data['email'])))->first();
+        }
+        if (! $user && ! empty($data['phone'])) {
+            $user = User::where('phone', Api::phone($data['phone']))->first();
+        }
 
-        if (filter_var($login, FILTER_VALIDATE_EMAIL)) {
-            $user = User::where('email', $login)->first();
-        } else {
-            // C'est potentiellement un téléphone, cherchons le client
-            $client = \App\Models\Client::where('phone', $login)->first();
-            
-            if ($client && $client->user_id) {
-                $user = User::find($client->user_id);
-            } else if ($client && !$client->user_id) {
-                // Création à la volée de l'utilisateur
-                $user = User::create([
-                    'name' => $client->first_name . ' ' . $client->last_name,
-                    'email' => $client->email ?? ($login . '@lemasculin.tg'),
-                    'password' => Hash::make($login),
-                    'role' => 'client'
-                ]);
-                $client->user_id = $user->id;
-                $client->save();
-            } else {
-                $user = User::where('email', $login)->first(); // fallback if they used username/email incorrectly
+        // Même message pour : compte inconnu, mauvais mot de passe, compte désactivé, mauvaise page de connexion.
+        $audience = $data['audience'] ?? null;
+        $wrongDoor = $user && $audience && ($audience === 'staff') !== $user->isStaff();
+        if (! $user || ! Hash::check($data['password'], $user->password) || ! $user->active || $wrongDoor) {
+            throw ValidationException::withMessages([($data['phone'] ?? null) && empty($data['email']) ? 'phone' : 'email' => [self::BAD]]);
+        }
+
+        return response()->json(['token' => $user->createToken($data['device_name'] ?? 'web')->plainTextToken, 'user' => $user->toSession()]);
+    }
+
+    public function register(Request $request)
+    {
+        $request->merge(['phone' => Api::phone($request->input('phone')), 'email' => mb_strtolower(trim((string) $request->input('email')))]);
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:120'],
+            'phone' => ['required', 'string', 'min:8', 'max:20', 'unique:users,phone'],
+            'email' => ['required', 'email', 'max:190', 'unique:users,email'],
+            'password' => ['required', 'string', 'min:8', 'max:200', 'confirmed'],
+        ]);
+
+        $user = User::create([...$data, 'role' => 'client', 'active' => true]);
+
+        return response()->json(['token' => $user->createToken('web')->plainTextToken, 'user' => $user->toSession()], 201);
+    }
+
+    public function me(Request $request)
+    {
+        if (! $request->user()->active) {
+            return response()->json(['message' => 'Non authentifié.'], 401);
+        }
+
+        return response()->json($request->user()->toSession());
+    }
+
+    public function logout(Request $request)
+    {
+        $request->user()->currentAccessToken()?->delete();
+
+        return response()->json(['message' => 'Déconnecté.']);
+    }
+
+    public function forgotPassword(Request $request)
+    {
+        $data = $request->validate(['email' => ['required', 'email', 'max:190']]);
+        $email = mb_strtolower(trim($data['email']));
+        $user = User::where('email', $email)->where('active', true)->first();
+
+        if ($user) {
+            $token = Str::random(60);
+            DB::table('password_reset_tokens')->updateOrInsert(['email' => $email], ['token' => Hash::make($token), 'created_at' => now()]);
+            $link = rtrim(config('app.frontend_url'), '/').'/reinitialiser-mot-de-passe?token='.$token.'&email='.urlencode($email);
+            try {
+                Mail::raw("Bonjour,\n\nPour choisir un nouveau mot de passe, ouvrez ce lien (valable 60 minutes) :\n{$link}\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez ce message.\n\nLe Masculin", fn ($m) => $m->to($email)->subject('Réinitialisation de votre mot de passe'));
+            } catch (\Throwable $e) {
+                report($e);
             }
         }
 
-        if (!$user || !Hash::check($request->password, $user->password)) {
-            throw ValidationException::withMessages([
-                'email' => ['Identifiants incorrects.'],
-            ]);
-        }
-
-        return response()->json([
-            'token' => $user->createToken($request->device_name)->plainTextToken,
-            'user' => $user
-        ]);
+        // Toujours la même réponse : on ne révèle pas si le compte existe (et jamais le lien).
+        return response()->json(['message' => 'Si ce compte existe, un lien de réinitialisation vient d\'être envoyé.']);
     }
 
-    /**
-     * Terminate the user's session.
-     */
-    public function logout(Request $request)
-    {
-        $request->user()->currentAccessToken()->delete();
-        return response()->json(['message' => 'Token deleted successfully.']);
-    }
-
-    /**
-     * Get the currently authenticated user with their profile.
-     */
-    public function me(Request $request)
-    {
-        return response()->json($request->user()->load('employee'));
-    }
-
-    /**
-     * Send password reset link
-     */
-    public function forgotPassword(Request $request)
-    {
-        $request->validate(['email' => 'required|email']);
-        $user = User::where('email', $request->email)->first();
-        
-        if (!$user) {
-            return response()->json(['message' => 'Lien envoyé si le compte existe.']);
-        }
-        
-        $token = \Illuminate\Support\Str::random(60);
-        \Illuminate\Support\Facades\DB::table('password_reset_tokens')->updateOrInsert(
-            ['email' => $user->email],
-            ['token' => \Illuminate\Support\Facades\Hash::make($token), 'created_at' => now()]
-        );
-        
-        $link = "http://localhost:3000/reinitialiser-mot-de-passe?token={$token}&email=" . urlencode($user->email);
-        
-        // Log pour le mode développement sans serveur mail
-        \Illuminate\Support\Facades\Log::info("LIEN DE REINITIALISATION LE MASCULIN: " . $link);
-        
-        return response()->json([
-            'message' => 'Lien de réinitialisation envoyé avec succès.',
-            'test_link' => $link // Seulement pour l'environnement local
-        ]);
-    }
-
-    /**
-     * Reset password
-     */
     public function resetPassword(Request $request)
     {
-        $request->validate([
-            'email' => 'required|email',
-            'token' => 'required',
-            'password' => 'required|min:4'
+        $data = $request->validate([
+            'email' => ['required', 'email'],
+            'token' => ['required', 'string'],
+            'password' => ['required', 'string', 'min:8', 'max:200', 'confirmed'],
         ]);
+        $email = mb_strtolower(trim($data['email']));
+        $record = DB::table('password_reset_tokens')->where('email', $email)->first();
 
-        $record = \Illuminate\Support\Facades\DB::table('password_reset_tokens')->where('email', $request->email)->first();
-        
-        if (!$record || !\Illuminate\Support\Facades\Hash::check($request->token, $record->token)) {
-            return response()->json(['message' => 'Lien expiré ou invalide.'], 400);
+        $valid = $record && Hash::check($data['token'], $record->token) && now()->diffInMinutes($record->created_at, true) <= 60;
+        $user = $valid ? User::where('email', $email)->first() : null;
+        if (! $user) {
+            return response()->json(['message' => 'Ce lien est invalide ou a expiré.', 'errors' => ['password' => ['Ce lien est invalide ou a expiré. Refaites une demande.']]], 422);
         }
 
-        $user = User::where('email', $request->email)->first();
-        if ($user) {
-            $user->password = \Illuminate\Support\Facades\Hash::make($request->password);
-            $user->save();
-        }
+        $user->forceFill(['password' => $data['password']])->save();
+        $user->tokens()->delete();
+        DB::table('password_reset_tokens')->where('email', $email)->delete();
 
-        \Illuminate\Support\Facades\DB::table('password_reset_tokens')->where('email', $request->email)->delete();
-
-        return response()->json(['message' => 'Mot de passe mis à jour avec succès !']);
+        return response()->json(['message' => 'Mot de passe mis à jour.']);
     }
 }
