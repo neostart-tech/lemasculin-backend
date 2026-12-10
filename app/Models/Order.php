@@ -2,30 +2,42 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
-use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 class Order extends Model
 {
-    use HasFactory, HasUuids;
+    protected $table = 'orders';
 
-    protected $fillable = [
-        'id', 'reference', 'total_price', 'status', 'user_id'
-    ];
+    protected $guarded = [];
 
-    public function user()
+    protected function casts(): array
     {
-        return $this->belongsTo(User::class);
+        return ['delivery' => 'array', 'paid_at' => 'datetime', 'stock_reserved' => 'boolean'];
     }
 
-    public function items()
+    public function lines()
     {
-        return $this->hasMany(OrderItem::class);
+        return $this->hasMany(OrderLine::class);
     }
 
     public function payments()
     {
         return $this->hasMany(Payment::class);
+    }
+
+    public function staff()
+    {
+        return $this->belongsTo(User::class, 'staff_id');
+    }
+
+    public function invoice()
+    {
+        return $this->hasOne(Invoice::class, 'order_id');
+    }
+
+    /** Une commande attend un paiement (ou doit en refaire un). */
+    public function isPayable(): bool
+    {
+        return in_array($this->status, ['pending_payment', 'payment_failed'], true);
     }
 }
